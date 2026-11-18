@@ -17,13 +17,8 @@ from .plantilla import Plantilla
 
 
 class PipelineEnvio:
-    def __init__(
-        self,
-        cfg: ConfigEnvio,
-        cliente=None,
-        ruta_db=RUTA_DB,
-        carpeta_salida=CARPETA_SALIDA,
-    ):
+    def __init__(self, cfg: ConfigEnvio, cliente=None, ruta_db=RUTA_DB,
+                 carpeta_salida=CARPETA_SALIDA):
         self._cfg, self._ruta_db, self._carpeta_salida = cfg, ruta_db, carpeta_salida
         self._cliente = cliente
         self._enviador = None
@@ -52,6 +47,7 @@ class PipelineEnvio:
         try:
             envios = repo.contar_por_estado(con)
             ok_total = repo.contar_ok(con)
+            por_enviar = repo.contar_por_enviar(con)
         finally:
             con.close()
         return {
@@ -60,25 +56,20 @@ class PipelineEnvio:
             "progreso": self._progreso,
             "resumen": self._resumen,
             "ok_total": ok_total,
+            "por_enviar": por_enviar,
             "envios": envios,
             "logs": list(self._logs)[-100:],
         }
 
     # -- control ----------------------------------------------------------------
-    def iniciar(
-        self,
-        plantilla: Plantilla = None,
-        carpeta_pdfs=None,
-        tarea_proceso=None,
-        *,
-        pdf_path=None,
-        enviar=True,
-        cliente=None,
-    ):
+    def iniciar(self, plantilla: Plantilla = None, carpeta_pdfs=None, tarea_proceso=None,
+                *, pdf_path=None, enviar=True, cliente=None, tope=None):
         """
         pdf_path / carpeta_pdfs: qué procesar (si ambos son None, solo se envía lo ya listo).
         enviar=True: envía en lotes mientras procesa; False: solo procesa.
         cliente: cliente de correo para ESTA ejecución (ACS real o simulado).
+        tope: máximo de correos a enviar en esta ejecución (None = sin tope). Lo que no
+        alcance queda PENDIENTE y sale en la siguiente ejecución.
         tarea_proceso: callable(detener_event) para sustituir el procesamiento (tests).
         """
         if self.activo:
@@ -89,31 +80,19 @@ class PipelineEnvio:
             cliente = cliente or self._cliente
             if cliente is None:
                 raise ValueError("Falta el cliente de correo.")
-            self._cfg.cargar_inline(
-                self._cfg.pie_html()
-            )  # falla ya si falta el pie o el logo
+            self._cfg.cargar_inline(self._cfg.pie_html())  # falla ya si falta el pie o el logo
             self._cfg.pie_texto()
-            self._enviador = Enviador(
-                cliente, self._cfg, self._carpeta_salida, self.log
-            )
+            self._enviador = Enviador(cliente, self._cfg, self._carpeta_salida, self.log)
 
         if tarea_proceso is None and pdf_path:
             tarea_proceso = lambda detener: procesar_lote(  # noqa: E731
-                pdf_path,
-                self._ruta_db,
-                self._carpeta_salida,
-                log=self.log,
-                progreso=self._set_progreso,
-                detener=detener,
+                pdf_path, self._ruta_db, self._carpeta_salida,
+                log=self.log, progreso=self._set_progreso, detener=detener,
             )
         elif tarea_proceso is None and carpeta_pdfs:
             tarea_proceso = lambda detener: procesar_carpeta(  # noqa: E731
-                carpeta_pdfs,
-                self._ruta_db,
-                self._carpeta_salida,
-                log=self.log,
-                progreso=self._set_progreso,
-                detener=detener,
+                carpeta_pdfs, self._ruta_db, self._carpeta_salida,
+                log=self.log, progreso=self._set_progreso, detener=detener,
             )
         if tarea_proceso is None and not enviar:
             raise ValueError("No hay nada que hacer: sin PDF y sin envío.")
@@ -129,23 +108,16 @@ class PipelineEnvio:
         finally:
             con.close()
         if n:
-            self.log(
-                f"[AVISO] {n} envío(s) quedaron INCIERTOS por una interrupción previa."
-            )
+            self.log(f"[AVISO] {n} envío(s) quedaron INCIERTOS por una interrupción previa.")
 
         self._hilos = [
-            threading.Thread(
-                target=self._run_proceso,
-                args=(tarea_proceso,),
-                name="proceso",
-                daemon=True,
-            )
+            threading.Thread(target=self._run_proceso, args=(tarea_proceso,),
+            name="proceso", daemon=True)
         ]
         if enviar:
             self._hilos.append(
-                threading.Thread(
-                    target=self._run_envio, args=(plantilla,), name="envio", daemon=True
-                )
+                threading.Thread(target=self._run_envio, args=(plantilla, tope),
+                name="envio", daemon=True)
             )
         else:
             self._fases["envio"] = "OMITIDO"
@@ -164,9 +136,8 @@ class PipelineEnvio:
             if tarea:
                 self._resumen = tarea(self._parar_proceso)
             self._fases["proceso"] = (
-                "CANCELADO"
-                if self._parar_proceso.is_set()
-                else ("TERMINADO" if tarea else "OMITIDO")
+                "CANCELADO" if self._parar_proceso.is_set() else
+                ("TERMINADO" if tarea else "OMITIDO")
             )
         except Exception as e:
             self._fases["proceso"] = "ERROR"
@@ -174,11 +145,15 @@ class PipelineEnvio:
         finally:
             self._proceso_terminado.set()  # pase lo que pase, el envío vacía lo que haya
 
-    def _run_envio(self, plantilla):
+    def _run_envio(self, plantilla, tope=None):
         cfg = self._cfg
+        restantes = tope  # None = sin tope
         self._fases["envio"] = "CORRIENDO"
         try:
             while not self._parar_envio.is_set():
+                if restantes is not None and restantes <= 0:
+                    self.log(f"[ENVÍO] Tope de {tope} envío(s) alcanzado. Lo que falte queda ""PENDIENTE para la próxima ejecución.")
+                    break
                 # Se lee el flag ANTES de consultar la BD: si el proceso termina justo
                 # después, la siguiente vuelta aún recoge lo último que escribió.
                 terminado = self._proceso_terminado.is_set()
@@ -187,8 +162,9 @@ class PipelineEnvio:
                 try:
                     repo.encolar_listos(con)
                     pendientes = repo.contar_pendientes(con)
-                    listo = pendientes >= cfg.tam_lote or (terminado and pendientes > 0)
-                    filas = repo.tomar_lote(con, cfg.tam_lote) if listo else []
+                    tam = cfg.tam_lote if restantes is None else min(cfg.tam_lote, restantes)
+                    listo = pendientes >= tam or (terminado and pendientes > 0)
+                    filas = repo.tomar_lote(con, tam) if listo else []
                 finally:
                     con.close()
 
@@ -198,6 +174,8 @@ class PipelineEnvio:
                         filas, plantilla, self._ruta_db, self._parar_envio
                     )
                     self.log(f"[ENVÍO] Lote terminado: {r}")
+                    if restantes is not None:  # los SIN_CORREO no gastan cuota de envío
+                        restantes -= r["ENVIADO"] + r["FALLIDO"] + r["INCIERTO"]
                     continue
                 if terminado and pendientes == 0:
                     break
