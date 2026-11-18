@@ -115,3 +115,12 @@ def ejemplo_destinatario(con):
         "SELECT nombre, cargo, entidad, id_excel AS id FROM destinatarios ORDER BY id LIMIT 1"
     ).fetchone()
     return dict(f) if f else None
+
+def contar_por_enviar(con):
+    """Cartas OK que aún no salieron: sin fila en `envios` o con envío PENDIENTE."""
+    return con.execute(
+        "SELECT COUNT(*) FROM destinatarios d"
+        " JOIN paginas p ON p.destinatario_id = d.id AND p.archivo = d.archivo AND p.estado='OK'"
+        " LEFT JOIN envios e ON e.destinatario_id = d.id"
+        " WHERE d.estado='Procesado' AND (e.id IS NULL OR e.estado='PENDIENTE')"
+    ).fetchone()[0]
