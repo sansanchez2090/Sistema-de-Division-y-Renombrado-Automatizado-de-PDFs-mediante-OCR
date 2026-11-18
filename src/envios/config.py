@@ -36,19 +36,20 @@ class ConfigEnvio:
     ruta_logo: str = field(
         default_factory=lambda: os.environ.get("RUTA_LOGO", "logo_procuraduria.jpg")
     )
-    logo_cid: str = (
-        "logo_pgn"  # debe coincidir con src="cid:logo_pgn" en pie_pagina.html
-    )
+    logo_cid: str = "logo_pgn"  # debe coincidir con src="cid:logo_pgn" en pie_pagina.html
 
     # --- Pipeline ---
     tam_lote: int = 50  # cartas que se acumulan antes de enviar
     concurrencia: int = 4  # correos en vuelo a la vez dentro de un lote
-    max_por_minuto: int = 30  # ajústalo a TU cuota de ACS
+    max_por_minuto: int = field(  # ritmo de salida; ajústalo a TU cuota de ACS
+        default_factory=lambda: int(os.environ.get("MAX_POR_MINUTO", "30"))
+    )
+    tope_envios: int = field(  # tope por defecto de correos en cada ejecución
+        default_factory=lambda: int(os.environ.get("TOPE_ENVIOS", "100"))
+    )
     max_reintentos: int = 3  # solo para errores transitorios (429 / 5xx)
     intervalo_espera: float = 3.0  # cada cuánto revisa si hay cartas nuevas
-    max_bytes_mensaje: int = (
-        10 * 1024 * 1024
-    )  # verifica el límite vigente en tu suscripción
+    max_bytes_mensaje: int = 10 * 1024 * 1024  # verifica el límite vigente en tu suscripción
 
     def pie_html(self):
         return _leer_pie(self.ruta_pie_html)
