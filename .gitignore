@@ -1,9 +1,26 @@
+# Entorno
 venv/
 __pycache__/
 *.pyc
-# Datos sensibles: nunca subir cartas, listas ni la base de datos
-*.db
-*.pdf
-*.xlsx
+.pytest_cache/
+.env
+
+# Datos generados por la app (NUNCA al repo: contienen datos personales)
+proyecto.db
+proyecto.db-wal
+proyecto.db-shm
+*_respaldo_*.db
 pdfs_divididos/
+entrada_pdfs/
 reportes/
+temp_*.xlsx
+temp_*.xls
+
+# Archivos
+*.pdf
+# Secretos
+*.pem
+secrets*
+
+# Carpeta de datos por defecto del .env.example
+datos/
