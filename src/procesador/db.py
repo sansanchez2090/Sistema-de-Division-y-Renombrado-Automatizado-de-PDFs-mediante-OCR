@@ -1,8 +1,9 @@
 """Acceso a la base de datos SQLite."""
 
+import os
 import sqlite3
 
-from .config import RUTA_DB
+from .config import MODO_JOURNAL, RUTA_DB
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS destinatarios (
@@ -60,9 +61,11 @@ CREATE INDEX IF NOT EXISTS idx_envios_estado ON envios(estado);
 
 def conectar(ruta_db=RUTA_DB):
     """Abre (o crea) la base de datos y garantiza que las tablas existan."""
+    os.makedirs(os.path.dirname(os.path.abspath(ruta_db)), exist_ok=True)  # DIR_DATOS nuevo
     con = sqlite3.connect(ruta_db, timeout=30)  # espera si otro hilo está escribiendo
     con.row_factory = sqlite3.Row  # permite fila["nombre"] en vez de fila[0]
-    con.execute("PRAGMA journal_mode=WAL")  # lectores y escritor no se bloquean
+    modo = MODO_JOURNAL if MODO_JOURNAL in ("WAL", "DELETE", "TRUNCATE") else "WAL"
+    con.execute(f"PRAGMA journal_mode={modo}")  # WAL: lectores y escritor no se bloquean
     columnas = [r["name"] for r in con.execute("PRAGMA table_info(destinatarios)")]
     if columnas and "id_excel" not in columnas:
         con.close()
