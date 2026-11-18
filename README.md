@@ -1,138 +1,305 @@
-# 📄 Sistema de División y Renombrado Automatizado de PDFs mediante OCR
+# Automatización de Cartas PGN
 
-Herramienta de escritorio desarrollada para automatizar el flujo de procesamiento masivo de cartas y comunicados oficiales. El sistema toma un "PDF Maestro" unificado (multi-página), lo divide en documentos individuales, realiza reconocimiento óptico de caracteres (**OCR**) para identificar al destinatario en el texto de cada hoja y lo renombra cruzando la información con una base de datos en Excel.
+Aplicación web (Streamlit) que automatiza el trámite de cartas oficiales:
 
-## 💡 Motivación y Problema de Negocio
+1. **Importa** los destinatarios desde uno o varios Excel.
+2. **Divide** un PDF escaneado de cartas (OCR con Tesseract), asignando cada página a su destinatario y nombrando el PDF con su nombre.
+3. **Envía** a cada destinatario su carta como adjunto, por correo, usando **Azure Communication Services (ACS)**, con asunto y cuerpo editables y un pie de página corporativo fijo.
+4. **Audita** todo el proceso: monitoreo en pantalla y Excel de control.
 
-En dependencias institucionales y despachos gubernamentales, es habitual recibir o generar un solo documento PDF que agrupa cientos de cartas o invitaciones individualizadas.
+Está pensada para correr en una **máquina virtual de Azure**, donde también quedan guardados los PDFs generados.
 
-El procesamiento manual de este tipo de archivos requiere:
+---
 
-1. Abrir un visor de PDF.
+## Contenido
 
-2. Identificar visualmente el nombre de la persona en la carta.
+- [Estructura del proyecto](#estructura-del-proyecto)
+- [Arquitectura en Azure](#arquitectura-en-azure)
+- [Paso 1. Preparar Azure Communication Services](#paso-1-preparar-azure-communication-services)
+- [Paso 2. Preparar la VM](#paso-2-preparar-la-vm)
+- [Paso 3. Configuración (`.env`)](#paso-3-configuración-env)
+- [Paso 4. Ejecutar](#paso-4-ejecutar)
+- [Uso de la aplicación](#uso-de-la-aplicación)
+- [Estados](#estados)
+- [Pruebas](#pruebas)
+- [Seguridad y datos personales](#seguridad-y-datos-personales)
+- [Solución de problemas](#solución-de-problemas)
 
-3. Extraer esa hoja específica.
+---
 
-4. Guardarla y renombrarla manualmente con el nombre exacto del destinatario.
-
-Este flujo manual genera **cuellos de botella operacionales**, errores de digitación y costos considerables en horas-hombre. Esta solución reduce el tiempo de procesamiento de horas a cuestión de minutos, garantizando una auditoría precisa e integridad en los archivos generados.
-
-## 🛠️ Arquitectura del Sistema y Tecnologías
-
-El proyecto fue diseñado bajo el principio de **separación de responsabilidades (SoC)**, dividiendo estrictamente la lógica de procesamiento pesado de la interfaz gráfica de usuario.
-
-```
-DivisionPDFs/
-│
-├── venv/                       # Entorno virtual aislado de dependencias
-├── pdfs_divididos/             # Directorio de salida para los PDFs procesados
-│
-├── src/                        # Código fuente modular
-│   ├── __init__.py             # Identificador de paquete Python
-│   ├── procesador.py           # Motor de OCR, lectura de Excel, división PDF y temporizador
-│   └── interfaz.py             # GUI en Tkinter, gestión de Threads y Queue
-│
-├── BasePruebaDivision.xlsx     # Base de datos local (Destinatarios)
-├── InvitacionesCongreMinDir.pdf# Documento de prueba
-├── .gitignore                  # Exclusiones de control de versiones
-├── main.py                     # Punto de entrada y arranque de la aplicación
-└── README.md                   # Documentación principal del proyecto
+## Estructura del proyecto
 
 ```
+.
+├── app.py                  Interfaz de Streamlit
+├── .env                    Configuración y secretos (NO va a git; se crea desde .env.example)
+├── .env.example            Plantilla de configuración
+├── requirements.txt        Dependencias de Python
+├── pie_pagina.html         Pie de página corporativo (HTML)
+├── pie_pagina.txt          Pie de página corporativo (texto plano)
+├── logo_procuraduria.jpg   Logo (menú lateral y pie del correo)
+└── src/
+    ├── procesador/         Lectura de Excel, OCR, cruce de nombres, reportes, base de datos
+    ├── envios/             Envío de correos por ACS (plantilla, lotes, tope, reintentos)
+    └── tests/              Pruebas automáticas
+```
 
-### Componentes Clave:
+Los datos que genera la app (base de datos SQLite, PDFs divididos, PDFs subidos, reportes y respaldos) se guardan en la carpeta definida por `DIR_DATOS`.
 
-* **`Threading` & `Queue`**: Manejo de concurrencia. El procesamiento masivo corre en un hilo (*Thread*) secundario para evitar que la interfaz de Tkinter se congele ("No responde"), comunicando progresos en tiempo real mediante una cola de mensajes *thread-safe*.
+## Arquitectura en Azure
 
-* **`PyTesseract` + Tesseract-OCR**: Motor de extracción de texto sobre imágenes renderizadas a partir de las páginas PDF.
+```
+Usuario ──(SSH / Bastion / VPN)──► VM de Azure ──► Azure Communication Services (Email)
+                                    │                         │
+                                    │                         └─► Correo con la carta (PDF) adjunta
+                                    ├─ Streamlit (app.py)
+                                    ├─ Tesseract + Poppler (OCR local)
+                                    └─ Disco local: DIR_DATOS (SQLite + PDFs + reportes)
+```
 
-* **`Pandas` & `OpenPyXL`**: Lectura eficiente de hojas de cálculo dinámicas y extracción de listas maestras.
+- El OCR corre **dentro de la VM**; ninguna carta sale a servicios externos, salvo el correo final a cada destinatario.
+- El envío corre en segundo plano (hilo), por lo que la pantalla no se bloquea.
+- La base de datos es una **cola persistente**: si la app se reinicia, no se pierde el avance ni se reenvía a quien ya recibió su carta.
 
-* **`PyPDF` & `pdf2image`**: Manipulación de estructura de PDFs y conversión de páginas a mapas de bits para su análisis OCR.
+---
 
-* **Normalización de Texto (`unicodedata`)**: Algoritmo de comparación tolerante a fallos que remueve tildes, convierte a minúsculas y elimina espacios duplicados o caracteres especiales fanzine para asegurar un *match* perfecto entre el PDF y el Excel.
+## Paso 1. Preparar Azure Communication Services
 
-## 📋 Requisitos Previos
+Se hace una sola vez, en el portal de Azure.
 
-### 1. Requisitos de Software
+1. Crea un recurso **Communication Services**.
+2. Crea un recurso **Email Communication Services** y agrégale un dominio:
+   - **Dominio administrado por Azure** (`xxxx.azurecomm.net`): rápido, útil para pruebas, con cuotas bajas.
+   - **Dominio personalizado** (recomendado en producción): requiere agregar registros DNS (SPF y DKIM) para verificarlo. Mejora la entrega y reduce el riesgo de spam.
+3. En el recurso de Communication Services, conecta el dominio: **Email → Domains → Connect domain**.
+4. Copia dos datos:
+   - La **cadena de conexión**: _Communication Services → Keys → Connection string_.
+   - La **dirección remitente (MailFrom)** del dominio, por ejemplo `DoNotReply@tu-dominio.com`.
+5. Revisa las **cuotas de envío** de tu suscripción (por minuto y por hora) en la documentación de ACS y el portal. Ajusta con ellas `MAX_POR_MINUTO` y `TOPE_ENVIOS` (ver [`.env`](#paso-3-configuración-env)).
 
-* **Python 3.10** o superior.
+> **Adjuntos en línea (logo):** el logo del pie viaja como imagen adjunta dentro de cada correo. Microsoft marca esta función de ACS como _preview_. Pruébala enviándote un correo antes de la campaña real.
 
-* **Tesseract-OCR** (instalado en la ruta por defecto: `C:\Program Files\Tesseract-OCR`).
+## Paso 2. Preparar la VM
 
-  * **Importante**: Debe incluir el paquete de idioma en español (`spa.traineddata`) dentro del directorio `tessdata`.
+Requisitos: **Python 3.11 o superior**, **Tesseract OCR con el idioma español (`spa`)** y **Poppler**.
 
-* **Poppler para Windows** (necesario para `pdf2image`). Debe estar añadido al `PATH` del sistema.
+### Ubuntu
 
-### 2. Dependencias de Python
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip git \
+    tesseract-ocr tesseract-ocr-spa poppler-utils
 
-Todas las dependencias están aisladas dentro del entorno virtual. Las principales son:
+git clone <URL_DE_TU_REPOSITORIO> cartas && cd cartas
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
 
-* `pandas`
+### Windows Server
 
-* `openpyxl`
+1. Instala **Python 3.11+** (marca _Add python.exe to PATH_).
+2. Instala **Tesseract** (instalador de UB Mannheim). Durante la instalación, marca el idioma **Spanish**.
+3. Descarga **Poppler para Windows** y descomprímelo (por ejemplo en `C:\poppler`).
+4. En PowerShell, dentro de la carpeta del proyecto:
 
-* `pypdf`
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
 
-* `pdf2image`
+Si Tesseract o Poppler no quedaron en el `PATH`, indica sus rutas en el `.env` (`RUTA_TESSERACT`, `RUTA_POPPLER`).
 
-* `pytesseract`
+## Paso 3. Configuración (`.env`)
 
-## 🚀 Instalación y Configuración
+Toda la configuración va en un archivo `.env` en la raíz del proyecto. Se crea a partir de la plantilla:
 
-Sigue estos pasos para desplegar el entorno de desarrollo local:
+```bash
+cp .env.example .env        # Linux
+chmod 600 .env              # solo tu usuario puede leerlo
+```
 
-1. **Clonar el repositorio o navegar a la carpeta del proyecto**:
+```powershell
+Copy-Item .env.example .env # Windows
+```
 
-   ```
-   cd C:\Ruta\A\Tu\Proyecto\DivisionPDFs
-   
-   ```
+| Variable                          | Obligatoria                   | Descripción                                                                                                      |
+| --------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `DIR_DATOS`                       | No (por defecto `.`)          | Carpeta donde se guardan base de datos, PDFs, reportes y respaldos. Se crea sola. Debe ser disco local.          |
+| `ACS_CONNECTION_STRING`           | **Sí** (modo real)            | Cadena de conexión de Communication Services.                                                                    |
+| `ACS_REMITENTE`                   | **Sí** (modo real)            | Dirección MailFrom de un dominio verificado.                                                                     |
+| `RUTA_PIE_HTML` / `RUTA_PIE_TXT`  | No                            | Archivos del pie corporativo. Por defecto `pie_pagina.html` y `pie_pagina.txt`. Si faltan, **no se envía nada**. |
+| `RUTA_LOGO`                       | No                            | Logo adjunto en línea en el pie. Por defecto `logo_procuraduria.jpg`.                                            |
+| `TOPE_ENVIOS`                     | No (por defecto `100`)        | Tope de correos por ejecución del botón de envío (editable en pantalla).                                         |
+| `MAX_POR_MINUTO`                  | No (por defecto `30`)         | Ritmo máximo de salida. Ajústalo a tu cuota de ACS.                                                              |
+| `RUTA_TESSERACT` / `RUTA_POPPLER` | Solo si no están en el `PATH` | Rutas a los programas de OCR.                                                                                    |
+| `SQLITE_JOURNAL_MODE`             | No (por defecto `WAL`)        | Solo cambiar a `DELETE` si `DIR_DATOS` está en una unidad de red.                                                |
 
-2. **Crear y activar el entorno virtual (`venv`)**:
+Notas:
 
-   ```
-   # En Windows PowerShell
-   python -m venv venv
-   .\venv\Scripts\Activate.ps1
-   
-   ```
+- Si una variable también está definida en el sistema operativo, **esa tiene prioridad** sobre el `.env`.
+- En Windows escribe las rutas con `/` (`C:/poppler/Library/bin`).
+- En **modo prueba** no se necesitan las variables de ACS.
+- El `.env` contiene la clave de Azure: no lo subas a git ni lo compartas. Ya está incluido en el `.gitignore`.
 
-3. **Instalar dependencias necesarias**:
+## Paso 4. Ejecutar
 
-   ```
-   pip install pandas pdf2image pypdf pytesseract openpyxl
-   
-   ```
+```bash
+streamlit run app.py
+```
 
-4. **Verificar la presencia del archivo de idioma de Tesseract**:
-   Asegúrate de que la carpeta `C:\Program Files\Tesseract-OCR\tessdata\` contenga el archivo `spa.traineddata`.
+Por defecto la app queda en `http://localhost:8501`.
 
-## 💻 Uso de la Aplicación
+### Dejarla como servicio (Ubuntu)
 
-1. **Ejecutar la aplicación**:
-   Con el entorno virtual activo, lanza el punto de entrada principal:
+Crea `/etc/systemd/system/cartas.service`:
 
-   ```
-   python main.py
-   
-   ```
+```ini
+[Unit]
+Description=Automatizacion de Cartas PGN
+After=network.target
 
-2. **Flujo de Trabajo en la Interfaz**:
+[Service]
+User=azureuser
+WorkingDirectory=/home/azureuser/cartas
+ExecStart=/home/azureuser/cartas/.venv/bin/streamlit run app.py --server.port 8501 --server.address 127.0.0.1
+Restart=on-failure
 
-   * **Carga de Datos**: Selecciona el archivo Excel con los destinatarios y el PDF Maestro a procesar.
+[Install]
+WantedBy=multi-user.target
+```
 
-   * **Ejecución**: Presiona el botón de **Iniciar Procesamiento**.
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now cartas
+```
 
-   * **Monitoreo en Tiempo Real**: Observa el cuadro de consola integrado para ver el avance página por página (estado, destinatario detectado o advertencias de duplicados).
+En Windows Server puedes usar el Programador de tareas (_al iniciar el sistema_) o una herramienta como NSSM.
 
-   * **Consulta de Salida**: Al finalizar, los archivos renombrados estarán en la carpeta `pdfs_divididos/` y la consola desplegará el tiempo total de auditoría.
+### Cómo entrar sin exponerla a internet
 
-## ⏱️ Auditoría y Métricas
+La aplicación **no tiene inicio de sesión**: cualquiera que llegue a la pantalla puede enviar correos. Por eso el ejemplo anterior escucha solo en `127.0.0.1`. Entra mediante un túnel:
 
-El sistema incluye un módulo interno de cronometraje que registra el tiempo exacto de procesamiento por lote. Esto permite llevar un registro de productividad y evaluar la eficiencia del motor OCR según el volumen de páginas analizadas.
+```bash
+ssh -L 8501:localhost:8501 azureuser@IP_DE_LA_VM
+# y abre http://localhost:8501 en tu navegador
+```
 
-## ✒️ Autoría y Licencia
+Alternativas: Azure Bastion, una VPN, o restringir el puerto 8501 en el grupo de seguridad de red (NSG) a las IPs de tu entidad. **No abras el puerto 8501 a todo internet.**
 
-Desarrollado como una solución de automatización institucional para la optimización de procesos documentales.
+---
+
+## Uso de la aplicación
+
+El menú lateral tiene tres secciones. Arriba verás el interruptor **Modo prueba**, activado por defecto: en ese modo la app **no envía correos reales**.
+
+### 1. Procesamiento de archivos
+
+**Carga de Excel maestros.** Sube uno o varios `.xlsx` y elige las pestañas. La fila de encabezados puede estar en cualquiera de las primeras 30 filas. Los encabezados reconocidos (sin importar mayúsculas, tildes ni espacios):
+
+| Campo   | Encabezados aceptados          | Obligatorio                             |
+| ------- | ------------------------------ | --------------------------------------- |
+| ID      | `ID`                           | **Sí**, único por pestaña               |
+| Nombre  | `Nombre`, `Nombre completo`    | **Sí**                                  |
+| Correo  | `Correo`, `Correo electrónico` | Para enviar (sin correo → `SIN_CORREO`) |
+| Cargo   | `Cargo`                        | No                                      |
+| Entidad | `Entidad`                      | No                                      |
+
+Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si hay `Nombre` y `Nombre completo`, se usa `Nombre completo`.
+
+**Procesar lotes PDF.** Sube el PDF escaneado y pulsa **Iniciar OCR y División**. El proceso corre en segundo plano con barra de progreso y registro. Cada página se asigna a un destinatario y se guarda como un PDF con su nombre, dentro de `DIR_DATOS/pdfs_divididos`. Si el proceso se interrumpe, al volver a procesar el **mismo PDF** continúa donde quedó.
+
+### 2. Envío masivo de correos
+
+1. Escribe el **asunto** y el **cuerpo**. Puedes usar los campos `{nombre}`, `{cargo}`, `{entidad}` y `{radicado}` (el radicado es el **ID** del Excel; `{id}` es equivalente). La pantalla avisa si escribes un campo que no existe.
+2. Revisa la **vista previa**: usa datos reales del primer destinatario y es exactamente lo que se enviará. El pie de página corporativo es fijo.
+3. Define el **tope de envíos** de esta ejecución.
+4. Pulsa **Iniciar envío masivo**. Con el modo prueba apagado, la app pide antes una confirmación explícita.
+
+**Cómo funciona el tope.** Cada vez que pulsas el botón se envían, como máximo, tantos correos como indique el tope; el resto queda **pendiente** y sale en la siguiente ejecución. Para repartir una campaña grande, ejecuta el envío una vez por día (o cada cierto tiempo) con el tope que tu dominio y tu cuota soporten. Las cartas sin correo no gastan tope. Además, `MAX_POR_MINUTO` espacia los correos dentro de cada ejecución.
+
+**Solo se envían las cartas con coincidencia segura (`OK`).** Las ambiguas, duplicadas o sin coincidencia nunca salen solas: se revisan a mano.
+
+Para evitar caer en spam: usa un dominio propio verificado (SPF/DKIM), aumenta el volumen de forma gradual, mantén topes moderados, y procura adjuntos y logo livianos.
+
+### 3. Monitoreo y reportes
+
+- Indicadores del OCR y auditoría de la lista de destinatarios.
+- Estado de los envíos en vivo, con detalle del error de cada uno.
+- **Reintentar FALLIDOS** y **Reintentar INCIERTOS** (este último puede duplicar un correo; ver [Estados](#estados)).
+- **Excel de control**: resumen, destinatarios (con su estado de envío), páginas y una hoja _Por revisar_ para el seguimiento manual.
+
+### Menú lateral
+
+- **Verificar Dependencias**: comprueba Tesseract (con español) y Poppler.
+- **Reiniciar Campaña**: genera un reporte final, respalda la base de datos y **borra todo** (destinatarios, páginas, envíos y PDFs divididos). Se bloquea mientras haya un proceso en marcha.
+
+---
+
+## Estados
+
+**Página del PDF**
+
+| Estado              | Significado                                                                   |
+| ------------------- | ----------------------------------------------------------------------------- |
+| `OK`                | Asignada con certeza. Es la única que puede enviarse.                         |
+| `REVISAR`           | Dos destinatarios muy parecidos: revisión manual.                             |
+| `DUPLICADO_REVISAR` | Ya existía una carta para esa persona.                                        |
+| `SIN_MATCH`         | No se encontró destinatario (hoja en blanco, reverso, nombre ilegible…).      |
+| `ERROR`             | Falló el procesamiento de la página; se reintenta al reprocesar el mismo PDF. |
+
+**Envío**
+
+| Estado       | Significado                                                                                                                                                              |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PENDIENTE`  | Listo para enviarse (o aplazado por el tope).                                                                                                                            |
+| `ENVIANDO`   | En curso.                                                                                                                                                                |
+| `ENVIADO`    | ACS **aceptó** el correo. No garantiza que llegó al buzón.                                                                                                               |
+| `FALLIDO`    | Error definitivo (por ejemplo, adjunto demasiado grande o rechazo de ACS). Se puede reintentar.                                                                          |
+| `SIN_CORREO` | Correo vacío o con formato inválido. Corrige el Excel y reencola.                                                                                                        |
+| `INCIERTO`   | Hubo un corte y **no se sabe** si ACS lo aceptó (o la app se interrumpió a mitad de envío). No se reintenta solo, para no duplicar: verifica en ACS antes de reintentar. |
+
+> No hay seguimiento de entrega final (entregado, rebotado, spam). Para eso se necesitaría suscribirse a los eventos de entrega de ACS (Event Grid); no está implementado.
+
+---
+
+## Pruebas
+
+```bash
+python -m pytest src/tests -q
+```
+
+Todas deben pasar. No requieren Azure, Tesseract ni internet: usan un cliente de correo simulado.
+
+Prueba manual recomendada antes de la campaña:
+
+1. **Modo prueba:** carga un Excel pequeño y un PDF de 3–5 cartas, procesa y envía. Revisa el Monitoreo.
+2. **Modo real, solo contigo:** un Excel donde todos los correos sean tuyos. Apaga el modo prueba, envía y revisa tu bandeja en Outlook de escritorio y en el celular: PDF correcto, logo del pie visible, campos reemplazados, y que no caiga en spam.
+
+---
+
+## Seguridad y datos personales
+
+- **Secretos:** la cadena de conexión de ACS vive solo en el `.env` (con `chmod 600`) o en variables de entorno del sistema. Nunca en el código ni en git. Si se filtra, regenera la clave en el portal de Azure.
+- **Acceso:** sin login propio. Protege el acceso a la VM y a la app (túnel SSH, Bastion, VPN o NSG).
+- **Datos personales:** `DIR_DATOS` contiene nombres, correos y cartas. Restringe el acceso a esa carpeta, haz respaldos de la VM y define cuánto tiempo conservas los datos. _Reiniciar Campaña_ elimina los PDFs divididos, pero conserva un respaldo de la base de datos (`proyecto_respaldo_*.db`) en `DIR_DATOS`: bórralo cuando ya no lo necesites.
+- **Una sola instancia:** el control de envíos vive en la memoria del proceso. No ejecutes dos copias de la app sobre los mismos datos.
+- **Reinicios:** si el proceso se interrumpe durante un envío, lo que estaba en vuelo queda `INCIERTO`; el resto sigue `PENDIENTE` y se retoma al pulsar de nuevo el botón.
+
+---
+
+## Solución de problemas
+
+| Síntoma                                                  | Qué revisar                                                                                                                       |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| «No se encontró Tesseract / Poppler»                     | Instálalos y comprueba el `PATH`, o define `RUTA_TESSERACT` / `RUTA_POPPLER` en el `.env`. Usa el botón _Verificar Dependencias_. |
+| «Le falta el idioma español (spa)»                       | Instala `tesseract-ocr-spa` (Linux) o marca _Spanish_ al instalar Tesseract (Windows).                                            |
+| Todos quedan `SIN_CORREO`                                | El Excel no tiene la columna de correo con un encabezado aceptado (`Correo` o `Correo electrónico`).                              |
+| La pestaña del Excel no se carga                         | Falta la columna `Nombre`/`Nombre completo` o `ID`, o hay IDs repetidos.                                                          |
+| «No se encontró el pie de página corporativo»            | Verifica `pie_pagina.html` y `pie_pagina.txt` (o `RUTA_PIE_HTML` / `RUTA_PIE_TXT`).                                               |
+| «El pie usa el logo pero no se encontró…»                | Verifica `RUTA_LOGO`, o quita `cid:logo_pgn` del `pie_pagina.html`.                                                               |
+| Errores de ACS con código 429                            | Se superó la cuota. Baja `MAX_POR_MINUTO` y `TOPE_ENVIOS`. Los 429 se reintentan solos con espera.                                |
+| `database is locked`                                     | La base debe estar en disco local. Si `DIR_DATOS` es una unidad de red, usa `SQLITE_JOURNAL_MODE=DELETE`.                         |
+| Aviso «Import "envios" could not be resolved» en VS Code | Es solo del editor: usa el `pyrightconfig.json` / `.vscode/settings.json` del proyecto y selecciona el intérprete del `.venv`.    |
+| Cambié el `.env` y no pasa nada                          | Reinicia Streamlit: el `.env` se lee al arrancar.                                                                                 |
