@@ -19,9 +19,7 @@ def encolar_listos(con):
 
 
 def contar_pendientes(con):
-    return con.execute(
-        "SELECT COUNT(*) FROM envios WHERE estado='PENDIENTE'"
-    ).fetchone()[0]
+    return con.execute("SELECT COUNT(*) FROM envios WHERE estado='PENDIENTE'").fetchone()[0]
 
 
 def contar_por_estado(con):
@@ -47,9 +45,8 @@ def tomar_lote(con, n):
     return [dict(f) for f in filas]
 
 
-def registrar_resultado(
-    con, envio_id, estado, message_id=None, error=None, correo=None, archivo=None
-):
+def registrar_resultado(con, envio_id, estado, message_id=None, error=None,
+                        correo=None, archivo=None):
     ahora = datetime.now().isoformat(timespec="seconds")
     if estado == "PENDIENTE":  # cancelado antes de enviarse: no cuenta como intento
         con.execute(
@@ -60,15 +57,8 @@ def registrar_resultado(
         con.execute(
             "UPDATE envios SET estado=?, message_id=?, error=?, correo=?, archivo=?,"
             " enviado_en=? WHERE id=?",
-            (
-                estado,
-                message_id,
-                error,
-                correo,
-                archivo,
-                ahora if estado == "ENVIADO" else None,
-                envio_id,
-            ),
+            (estado, message_id, error, correo, archivo,
+             ahora if estado == "ENVIADO" else None, envio_id),
         )
     con.commit()
 
@@ -116,6 +106,7 @@ def ejemplo_destinatario(con):
     ).fetchone()
     return dict(f) if f else None
 
+
 def contar_por_enviar(con):
     """Cartas OK que aún no salieron: sin fila en `envios` o con envío PENDIENTE."""
     return con.execute(
@@ -124,3 +115,12 @@ def contar_por_enviar(con):
         " LEFT JOIN envios e ON e.destinatario_id = d.id"
         " WHERE d.estado='Procesado' AND (e.id IS NULL OR e.estado='PENDIENTE')"
     ).fetchone()[0]
+
+
+def enviados_desde(con, desde_iso):
+    """(cantidad de ENVIADO desde esa fecha, fecha del más antiguo de ellos)."""
+    f = con.execute(
+        "SELECT COUNT(*), MIN(enviado_en) FROM envios"
+        " WHERE estado='ENVIADO' AND enviado_en >= ?", (desde_iso,),
+    ).fetchone()
+    return f[0], f[1]
