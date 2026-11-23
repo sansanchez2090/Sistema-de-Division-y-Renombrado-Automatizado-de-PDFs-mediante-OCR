@@ -46,7 +46,7 @@ def cargar_excel(excel_path, hojas, ruta_db=RUTA_DB, log=print):
     """
     excel = os.path.basename(excel_path)
     resultado = {"nuevos": 0, "ya_existian": 0, "conflictos": 0, "hojas_con_error": [],
-                 "sin_correo": [], "hojas_sin_correo": []}
+                 "sin_correo": [], "hojas_sin_correo": [], "conflictos_detalle": []}
     con = conectar(ruta_db)
     try:
         for hoja in hojas:
@@ -107,6 +107,9 @@ def _cargar_hoja(con, excel, hoja, registros, resultado, log):
         ).fetchone()
         if otro:
             resultado["conflictos"] += 1
+            resultado["conflictos_detalle"].append(
+                f"{reg['nombre']} (ID {reg['id']}, '{hoja}'): ya existe en "
+                f"{otro['excel_origen']} / {otro['pestana']} / ID {otro['id_excel']}")
             log(
                 f"   [AVISO] '{reg['nombre']}' (ID {reg['id']}, '{hoja}') ya existe en"
                 f" {otro['excel_origen']} / {otro['pestana']} / ID {otro['id_excel']}."
