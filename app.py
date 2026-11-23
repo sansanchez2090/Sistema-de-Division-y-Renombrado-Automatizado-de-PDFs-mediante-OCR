@@ -17,16 +17,21 @@ load_dotenv(os.path.join(RAIZ, ".env"), override=False)
 import pandas as pd
 import streamlit as st
 
-from src.envios import (ClienteACS, ConfigEnvio, PipelineEnvio,
-                    Plantilla, campos_desconocidos, reencolar)
+from src.envios import (ClienteACS, ClienteAzureMonitor, ConfigEnvio, PipelineEnvio,
+                    Plantilla, campos_desconocidos, monitor_configurado, reencolar,
+                    sincronizar_entregas, sincronizar_si_corresponde, ultima_sincronizacion,
+                    ultimo_error_sincronizacion)
 from src.envios import repositorio as repo
 from src.envios.plantilla import renderizar
 from src.procesador.config import CARPETA_ENTRADA  # los PDFs subidos deben persistir mientras corre el hilo
+from src.procesador.reporte import ESTADOS_PROBLEMA_ENTREGA
 from src.procesador import (aplicar_actualizacion_correos, cargar_excel, conectar,
-                        consultar_por_revisar, consultar_seguimiento, excel_a_bytes,
-                        generar_reporte_control, listar_hojas, paginas_por_estado,
-                        planificar_actualizacion_correos, reiniciar_campana,
-                        verificar_completitud, verificar_dependencias)
+                        consultar_detalle_entregas, consultar_por_revisar, consultar_seguimiento,
+                        excel_a_bytes,
+                        generar_reporte_control, listar_hojas, listar_lotes, nombre_zip,
+                        paginas_por_estado,
+                        planificar_actualizacion_correos, reintentar_sin_match, reiniciar_campana,
+                        verificar_completitud, verificar_dependencias, zip_de_lote)
 
 CFG = ConfigEnvio()
 MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -87,7 +92,7 @@ _DEFAULTS = {
         "cualquier requerimiento adicional."
     ),
     "pipeline_activo": False,
-    "avisos_carga": {"sin_correo": [], "hojas_sin_correo": []},
+    "avisos_carga": {"sin_correo": [], "hojas_sin_correo": [], "conflictos": []},
     "plan_correos": None,
 }
 for k, v in _DEFAULTS.items():
@@ -102,6 +107,17 @@ def obtener_pipeline() -> PipelineEnvio:
 
 
 pipe = obtener_pipeline()
+
+
+@st.cache_resource
+def obtener_monitor():
+    """(cliente, error): cliente de Azure Monitor, None si no está configurado, o el error."""
+    if not monitor_configurado():
+        return None, None
+    try:
+        return ClienteAzureMonitor(), None
+    except Exception as e:
+        return None, str(e)
 
 
 def plantilla_actual():
@@ -159,13 +175,13 @@ with st.sidebar:
     guardar_copia = st.checkbox(
         "Guardar copia de la base de datos al reiniciar", value=False,
         help="El reporte final se genera siempre. La copia contiene datos personales: "
-             "Márcar solo si es necesaria.")
+             "Marcar si se requiere.")
     if st.button("🔄 Reiniciar Campaña", type="secondary", width="stretch",
                  disabled=pipe.activo, help="Se bloquea mientras hay un proceso en marcha."):
         if reiniciar_campana(respaldar=guardar_copia, log=st.warning):
             st.success("Campaña reiniciada.")
             st.session_state.metricas_carga = _DEFAULTS["metricas_carga"].copy()
-            st.session_state.avisos_carga = {"sin_correo": [], "hojas_sin_correo": []}
+            st.session_state.avisos_carga = {"sin_correo": [], "hojas_sin_correo": [], "conflictos": []}
             st.session_state.plan_correos = None
             st.rerun()
 
@@ -201,7 +217,7 @@ if menu == "Procesamiento de archivos":
 
             if st.button("📥 Procesar e Importar Excels", type="primary"):
                 total_nuevos = total_existian = 0
-                sin_correo, hojas_sin_correo = [], []
+                sin_correo, hojas_sin_correo, conflictos = [], [], []
                 with st.spinner("Importando bases de datos..."):
                     for excel_file in excel_files:
                         nombre_archivo = excel_file.name
@@ -215,6 +231,7 @@ if menu == "Procesamiento de archivos":
                             total_nuevos += res["nuevos"]
                             total_existian += res["ya_existian"]
                             sin_correo += res["sin_correo"]
+                            conflictos += res["conflictos_detalle"]
                             hojas_sin_correo += [f"'{h}' de '{nombre_archivo}'" for h in res["hojas_sin_correo"]]
                             for h in res["hojas_con_error"]:
                                 st.warning(f"Pestaña '{h}' de '{nombre_archivo}' NO se cargó (revisa ID/Nombre).")
@@ -228,7 +245,8 @@ if menu == "Procesamiento de archivos":
                     "nuevos": total_nuevos, "ya_existian": total_existian,
                     "total_db": verificar_completitud()["total_lista"]}
                 st.session_state.avisos_carga = {"sin_correo": sin_correo,
-                                                 "hojas_sin_correo": hojas_sin_correo}
+                                                 "hojas_sin_correo": hojas_sin_correo,
+                                                 "conflictos": conflictos}
 
         st.markdown("### Resumen de Carga Actual")
         m1, m2, m3 = st.columns(3)
@@ -245,6 +263,15 @@ if menu == "Procesamiento de archivos":
                        "Corrígelas y usa «Actualizar correos» (abajo).")
             with st.expander("Ver quiénes"):
                 st.write(", ".join(av["sin_correo"]))
+
+        if av["conflictos"]:
+            st.warning(f"{len(av['conflictos'])} persona(s) NO se cargaron porque su nombre ya existe "
+                       "en la base con otro archivo, pestaña o ID.")
+            with st.expander("Ver detalle de los conflictos"):
+                st.write("\n".join(f"- {x}" for x in av["conflictos"]))
+        if st.session_state.metricas_carga["ya_existian"]:
+            st.info("Al volver a cargar un Excel, las personas que ya existían **no se modifican**. "
+                    "Para corregir correos usa «Actualizar correos».")
 
         st.divider()
         with st.expander("✏️ Actualizar correos de personas ya cargadas"):
@@ -333,7 +360,10 @@ if menu == "Procesamiento de archivos":
                         text=f"⏳ Página {actual} de {total}" if total else "Sin proceso en curso")
             st.write(f"**Procesamiento:** {e['fases']['proceso']}")
             r = e["resumen"]
-            if isinstance(r, dict):
+            if isinstance(r, dict) and r.get("ya_procesado"):
+                st.warning("Este PDF ya se había procesado por completo: no se hizo nada. "
+                           "Si agregaste personas después, usa «Reintentar páginas sin coincidencia» (abajo).")
+            elif isinstance(r, dict):
                 c1, c2, c3, c4 = st.columns(4)
                 c1.metric("Páginas", r["total_paginas"]); c2.metric("OK", r["OK"])
                 c3.metric("Para Revisar", r["REVISAR"] + r["DUPLICADO_REVISAR"])
@@ -342,6 +372,53 @@ if menu == "Procesamiento de archivos":
                 st.code("\n".join(e["logs"]) or "—", language=None)
 
         panel_proceso()
+
+        st.divider()
+        st.markdown("**¿Agregaste personas después de procesar el PDF?**")
+        st.caption("Vuelve a comparar las páginas «sin coincidencia» contra la lista actual, sin repetir "
+                   "el OCR. Las que ahora coinciden se renombran con el nombre de la persona.")
+        n_sin_match = paginas_por_estado().get("SIN_MATCH", 0)
+        if st.button(f"🔁 Reintentar páginas sin coincidencia ({n_sin_match})", key="btn_rematch",
+                     disabled=pipe.activo or n_sin_match == 0):
+            with st.spinner("Comparando contra la lista actual..."):
+                rr = reintentar_sin_match(log=lambda m: None)
+            st.session_state.pop("zip_lote", None)  # los PDFs cambiaron: el ZIP preparado ya no vale
+            asignadas = rr["OK"] + rr["REVISAR"] + rr["DUPLICADO_REVISAR"]
+            if asignadas:
+                st.success(f"{asignadas} página(s) asignadas: {rr['OK']} OK, {rr['REVISAR']} por revisar, "
+                           f"{rr['DUPLICADO_REVISAR']} duplicadas. Siguen sin coincidencia: {rr['siguen_sin_match']}.")
+            else:
+                st.info(f"Ninguna página coincide todavía ({rr['siguen_sin_match']} siguen sin coincidencia).")
+            if rr["con_problema"]:
+                st.warning(f"{rr['con_problema']} página(s) no se pudieron mover (falta el PDF o está en uso).")
+
+        st.divider()
+        st.markdown("**Descargar los PDFs divididos (un ZIP por lote)**")
+        st.caption("Incluye solo las cartas con coincidencia segura (OK), con el nombre de cada persona. "
+                   "Pulsa «Preparar ZIP» y, cuando termine, aparece el botón de descarga. "
+                   "Se descarga por lote para que los archivos no sean enormes.")
+        lotes = listar_lotes()
+        if not lotes:
+            st.info("Aún no hay lotes procesados.")
+        for lt in lotes:
+            c1, c2, c3 = st.columns([5, 2, 3])
+            c1.write(f"**Lote {lt['id']}** · {lt['pdf_origen']} · {lt['fecha']}")
+            c2.write(f"{int(lt['ok'])} OK de {lt['total_paginas'] or 0} págs.")
+            listo = st.session_state.get("zip_lote")
+            if listo and listo["id"] == lt["id"]:
+                c3.download_button(f"⬇️ Descargar ({listo['n']} PDF)", data=listo["datos"],
+                                   file_name=nombre_zip(lt), mime="application/zip",
+                                   key=f"dl_zip_{lt['id']}", width="stretch")
+                if listo["faltantes"]:
+                    st.warning(f"Lote {lt['id']}: {len(listo['faltantes'])} PDF no se encontraron en disco "
+                               "y no se incluyeron.")
+            elif c3.button("📦 Preparar ZIP", key=f"prep_zip_{lt['id']}", width="stretch",
+                           disabled=pipe.activo or int(lt["ok"]) == 0):
+                with st.spinner("Empaquetando..."):
+                    datos, n, faltantes = zip_de_lote(lt["id"])
+                st.session_state.zip_lote = {"id": lt["id"], "datos": datos, "n": n,
+                                             "faltantes": faltantes}
+                st.rerun()
 
 # ==========================================
 # SECCIÓN 2: ENVÍO MASIVO DE CORREOS
@@ -429,7 +506,8 @@ elif menu == "Envío Masivo de Correos":
 # ==========================================
 elif menu == "Monitoreo y Reportes":
     banner("📊 Monitoreo General y Reportes")
-    tab1, tab2 = st.tabs(["📊 Procesamiento y OCR", "✉️ Envío Masivo de Correos"])
+    tab1, tab2, tab3 = st.tabs(["📊 Procesamiento y OCR", "✉️ Envío Masivo de Correos",
+                                "📬 Rebotes y Reporte final"])
 
     with tab1:
         st.subheader("Indicadores del Motor OCR y Base de Datos")
@@ -450,14 +528,9 @@ elif menu == "Monitoreo y Reportes":
         if seg.empty:
             st.info("📭 No hay registros en la base de datos local actualmente.")
         else:
-            f1, f2 = st.columns(2)
-            f_carta = f1.selectbox("Carta:", ["Todas"] + sorted(seg["Carta"].unique()), key="f_carta")
-            f_envio = f2.selectbox("Envío:", ["Todos"] + sorted(seg["Envío"].unique()), key="f_envio_tabla")
-            vista = seg
-            if f_carta != "Todas":
-                vista = vista[vista["Carta"] == f_carta]
-            if f_envio != "Todos":
-                vista = vista[vista["Envío"] == f_envio]
+            f_estado = st.selectbox("Estado final:", ["Todos"] + sorted(seg["Estado final"].unique()),
+                                    key="f_estado_final")
+            vista = seg if f_estado == "Todos" else seg[seg["Estado final"] == f_estado]
             st.dataframe(vista, width="stretch", hide_index=True)
             st.download_button("📥 Descargar esta tabla (Excel)",
                                data=excel_a_bytes({"Seguimiento": vista}),
@@ -499,8 +572,9 @@ elif menu == "Monitoreo y Reportes":
 
         panel_monitoreo_envio()
 
-        st.caption("**ENVIADO** = ACS aceptó el correo (no garantiza entrega al buzón). "
-                   "**INCIERTO** = hubo un corte y no se sabe si salió: verifica en ACS antes de reintentar.")
+        st.caption("**ENVIADO** = ACS aceptó el correo (no garantiza que llegó: mira rebotes y entrega en la "
+                   "pestaña «Rebotes y Reporte final»). **INCIERTO** = hubo un corte y no se sabe si salió: "
+                   "verifica en ACS antes de reintentar.")
         r1, r2 = st.columns(2)
         if r1.button("🔁 Reintentar FALLIDOS", disabled=pipe.activo):
             con = conectar()
@@ -510,19 +584,83 @@ elif menu == "Monitoreo y Reportes":
             con = conectar()
             n = reencolar(con, ("INCIERTO",)); con.close()
             st.warning(f"{n} envío(s) devueltos a la cola.")
-        st.caption("Los SIN_CORREO se corrigen en el Excel y se recargan; luego se reencolan manualmente.")
+        st.caption("Los SIN_CORREO se corrigen con «Actualizar correos» (en Procesamiento de archivos): "
+                   "al aplicar la actualización vuelven solos a la cola.")
 
-    st.divider()
-    st.subheader("📥 Exportación de Auditoría General")
-    if st.button("Generar y Descargar Excel de Control", type="primary"):
-        with st.spinner("Construyendo reporte analítico..."):
-            ruta_rep = generar_reporte_control(log=lambda m: None)
-        if ruta_rep and os.path.exists(ruta_rep):
-            st.success("¡Reporte generado con éxito!")
-            with open(ruta_rep, "rb") as f:
-                st.download_button(
-                    label="📥 Descargar reporte_control.xlsx", data=f.read(),
-                    file_name="reporte_control.xlsx",
-                    mime=MIME_XLSX)
+    with tab3:
+        st.subheader("Rebotes y estado de entrega (Azure Monitor)")
+        cliente_monitor, error_monitor = obtener_monitor()
+        if error_monitor:
+            st.error(f"No se pudo iniciar la conexión con Azure Monitor: {error_monitor}")
+        elif cliente_monitor is None:
+            st.info("El monitor de ACS aún no está configurado: define `LOG_ANALYTICS_WORKSPACE_ID` en el "
+                    "`.env` (ver el README). Mientras tanto, los correos enviados figuran como "
+                    "«Enviado (sin confirmar)».")
+
+        b_sync, b_info = st.columns([1, 3])
+        forzar = b_sync.button("🔄 Sincronizar ahora", key="btn_sync", disabled=cliente_monitor is None)
+        resultado_sync = None
+        if cliente_monitor is not None:
+            with st.spinner("Consultando Azure Monitor..."):
+                resultado_sync = (sincronizar_entregas(cliente_monitor) if forzar
+                                  else sincronizar_si_corresponde(cliente_monitor))
+        ultima = ultima_sincronizacion()
+        b_info.caption(f"Última sincronización: **{ultima:%Y-%m-%d %H:%M:%S}**" if ultima
+                       else "Todavía no se ha sincronizado con ACS.")
+        if resultado_sync and resultado_sync["error"]:
+            st.warning(f"No se pudo sincronizar con ACS: {resultado_sync['error']} "
+                       "Se muestran los últimos datos guardados.")
+        elif forzar and resultado_sync:
+            st.success(f"Sincronizado: {resultado_sync['nuevos']} informe(s) nuevo(s), "
+                       f"{resultado_sync['actualizados']} actualizado(s).")
+
+        n = consultar_seguimiento()["Estado final"].value_counts()
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Entregados", int(n.get("Entregado", 0)))
+        m2.metric("Enviados, sin confirmar", int(n.get("Enviado (sin confirmar)", 0)),
+                  help="ACS aceptó el correo, pero aún no informó el resultado de la entrega.")
+        m3.metric("Rebotados / no entregados / suprimidos",
+                  int(sum(n.get(e, 0) for e in ("Rebotado", "No entregado", "Suprimido"))))
+        m4.metric("Spam / cuarentena", int(sum(n.get(e, 0) for e in ("Spam", "Cuarentena"))))
+        st.caption("«Entregado» significa que el servidor de correo del destinatario recibió el mensaje; "
+                   "no garantiza que esté en su bandeja principal ni que lo haya leído.")
+        st.markdown("---")
+
+        st.markdown("**Informes de entrega recibidos de ACS**")
+        det = consultar_detalle_entregas()
+        if det.empty:
+            st.info("Aún no hay informes de entrega. Llegan después del envío; pulsa «Sincronizar ahora» "
+                    "pasados unos minutos.")
         else:
-            st.error("No se pudo generar el reporte (verifica que no esté abierto en Excel).")
+            vista_det = st.selectbox("Mostrar:", ["Solo problemas", "Todos", "Entregados"], key="f_entrega")
+            if vista_det == "Solo problemas":
+                det = det[det["Entrega"].isin(ESTADOS_PROBLEMA_ENTREGA)]
+            elif vista_det == "Entregados":
+                det = det[det["Entrega"] == "Entregado"]
+            if det.empty:
+                st.success("No hay rebotes ni problemas de entrega en esta vista.")
+            else:
+                st.dataframe(det, width="stretch", hide_index=True)
+                st.download_button("📥 Descargar esta tabla (Excel)", data=excel_a_bytes({"Entregas": det}),
+                                   file_name="entregas.xlsx", mime=MIME_XLSX, key="dl_entregas")
+
+        st.divider()
+        st.subheader("📥 Reporte final (Excel de control)")
+        st.caption("Resumen, seguimiento por persona con su **estado final** y las páginas por revisar. "
+                   "Antes de generarlo se sincroniza con ACS para incluir los últimos rebotes.")
+        if st.button("Generar y Descargar Excel de Control", type="primary", key="btn_reporte"):
+            with st.spinner("Construyendo reporte analítico..."):
+                if cliente_monitor is not None:
+                    previo = sincronizar_entregas(cliente_monitor)
+                    if previo["error"]:
+                        st.warning(f"No se pudo sincronizar con ACS ({previo['error']}). "
+                                   "El reporte usa los últimos datos guardados.")
+                ruta_rep = generar_reporte_control(log=lambda m: None)
+            if ruta_rep and os.path.exists(ruta_rep):
+                st.success("¡Reporte generado con éxito!")
+                with open(ruta_rep, "rb") as f:
+                    st.download_button(
+                        label="📥 Descargar reporte_control.xlsx", data=f.read(),
+                        file_name="reporte_control.xlsx", mime=MIME_XLSX)
+            else:
+                st.error("No se pudo generar el reporte (verifica que no esté abierto en Excel).")
