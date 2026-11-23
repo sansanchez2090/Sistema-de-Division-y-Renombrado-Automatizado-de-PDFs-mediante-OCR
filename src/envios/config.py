@@ -44,6 +44,9 @@ class ConfigEnvio:
     max_por_minuto: int = field(  # ritmo de salida; ajústalo a TU cuota de ACS
         default_factory=lambda: int(os.environ.get("MAX_POR_MINUTO", "30"))
     )
+    max_por_hora: int = field(  # cuota horaria de ACS; 0 = sin control por hora
+        default_factory=lambda: int(os.environ.get("MAX_POR_HORA", "0"))
+    )
     tope_envios: int = field(  # tope por defecto de correos en cada ejecución
         default_factory=lambda: int(os.environ.get("TOPE_ENVIOS", "100"))
     )
