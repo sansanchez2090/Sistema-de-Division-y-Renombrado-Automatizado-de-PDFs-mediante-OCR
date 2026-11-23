@@ -7,35 +7,22 @@ funcionando igual que con el antiguo procesador.py.
 
 from .config import CARPETA_REPORTES, CARPETA_SALIDA, RUTA_DB
 from .db import conectar, resumen_estado
-from .destinatarios import aplicar_recarga, cargar_excel, planificar_recarga
+from .destinatarios import (aplicar_actualizacion_correos, aplicar_recarga, cargar_excel,
+                            planificar_actualizacion_correos, planificar_recarga)
 from .excel import leer_destinatarios_hoja, listar_hojas
 from .lotes import procesar_carpeta, procesar_lote
 from .ocr import verificar_dependencias
 from .reinicio import reiniciar_campana
-from .reporte import generar_reporte_control
-from .verificacion import (
-    mostrar_verificacion,
-    paginas_por_estado,
-    verificar_completitud,
-)
+from .reporte import (consultar_por_revisar, consultar_seguimiento, excel_a_bytes,
+                      generar_reporte_control)
+from .verificacion import mostrar_verificacion, paginas_por_estado, verificar_completitud
 
 __all__ = [
-    "CARPETA_REPORTES",
-    "CARPETA_SALIDA",
-    "RUTA_DB",
-    "aplicar_recarga",
-    "cargar_excel",
-    "conectar",
-    "generar_reporte_control",
-    "leer_destinatarios_hoja",
-    "listar_hojas",
-    "mostrar_verificacion",
-    "paginas_por_estado",
-    "planificar_recarga",
-    "procesar_carpeta",
-    "procesar_lote",
-    "reiniciar_campana",
-    "resumen_estado",
-    "verificar_completitud",
+    "CARPETA_REPORTES", "CARPETA_SALIDA", "RUTA_DB",
+    "aplicar_actualizacion_correos", "aplicar_recarga", "consultar_por_revisar",
+    "consultar_seguimiento", "excel_a_bytes", "planificar_actualizacion_correos", "cargar_excel", "conectar", "generar_reporte_control",
+    "leer_destinatarios_hoja", "listar_hojas", "mostrar_verificacion", "paginas_por_estado",
+    "planificar_recarga", "procesar_carpeta", "procesar_lote",
+    "reiniciar_campana", "resumen_estado", "verificar_completitud",
     "verificar_dependencias",
 ]
