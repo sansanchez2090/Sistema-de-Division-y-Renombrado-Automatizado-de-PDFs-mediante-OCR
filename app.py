@@ -17,16 +17,19 @@ load_dotenv(os.path.join(RAIZ, ".env"), override=False)
 import pandas as pd
 import streamlit as st
 
-from src.envios import (ClienteACS, ClienteSimulado, ConfigEnvio, PipelineEnvio,
+from src.envios import (ClienteACS, ConfigEnvio, PipelineEnvio,
                     Plantilla, campos_desconocidos, reencolar)
 from src.envios import repositorio as repo
 from src.envios.plantilla import renderizar
 from src.procesador.config import CARPETA_ENTRADA  # los PDFs subidos deben persistir mientras corre el hilo
-from src.procesador import (cargar_excel, conectar, generar_reporte_control, listar_hojas,
-                        paginas_por_estado, reiniciar_campana, verificar_completitud,
-                        verificar_dependencias)
+from src.procesador import (aplicar_actualizacion_correos, cargar_excel, conectar,
+                        consultar_por_revisar, consultar_seguimiento, excel_a_bytes,
+                        generar_reporte_control, listar_hojas, paginas_por_estado,
+                        planificar_actualizacion_correos, reiniciar_campana,
+                        verificar_completitud, verificar_dependencias)
 
 CFG = ConfigEnvio()
+MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 st.set_page_config(page_title="Gestión Documental PGN - Cartas PDF", page_icon="📄",
                    layout="wide")
@@ -73,7 +76,6 @@ def banner(titulo):
 # estado de los widgets que no se dibujan, y la plantilla se usa desde dos páginas.
 _DEFAULTS = {
     "metricas_carga": {"nuevos": 0, "ya_existian": 0, "total_db": 0},
-    "modo_prueba": True,
     "plantilla_asunto": "Comunicación Oficial - Trámite PGN",
     "plantilla_cuerpo": (
         "Estimado(a) {nombre},\n\n"
@@ -85,6 +87,8 @@ _DEFAULTS = {
         "cualquier requerimiento adicional."
     ),
     "pipeline_activo": False,
+    "avisos_carga": {"sin_correo": [], "hojas_sin_correo": []},
+    "plan_correos": None,
 }
 for k, v in _DEFAULTS.items():
     st.session_state.setdefault(k, v)
@@ -105,15 +109,7 @@ def plantilla_actual():
 
 
 def crear_cliente():
-    return ClienteSimulado() if st.session_state.modo_prueba else ClienteACS(CFG)
-
-
-def confirmar_envio_real(clave):
-    """En modo real exige un check explícito. Devuelve True si se puede enviar."""
-    if st.session_state.modo_prueba:
-        return True
-    return st.checkbox("Revisé la vista previa y autorizo enviar correos REALES",
-                       key=clave)
+    return ClienteACS(CFG)
 
 
 def vigilar_fin(estado):
@@ -151,11 +147,6 @@ with st.sidebar:
                                    "Monitoreo y Reportes"])
     st.divider()
 
-    st.toggle("Modo prueba (NO envía correos reales)", key="modo_prueba",
-              disabled=pipe.activo)
-    if not st.session_state.modo_prueba:
-        st.warning("⚠️ Modo REAL: los correos saldrán por Azure Communication Services.")
-
     if st.button("🔍 Verificar Dependencias", width="stretch"):
         with st.spinner("Comprobando Tesseract y Poppler..."):
             problemas = verificar_dependencias()
@@ -165,11 +156,17 @@ with st.sidebar:
             else:
                 st.success("¡Tesseract y Poppler operativos!")
 
+    guardar_copia = st.checkbox(
+        "Guardar copia de la base de datos al reiniciar", value=False,
+        help="El reporte final se genera siempre. La copia contiene datos personales: "
+             "Márcar solo si es necesaria.")
     if st.button("🔄 Reiniciar Campaña", type="secondary", width="stretch",
                  disabled=pipe.activo, help="Se bloquea mientras hay un proceso en marcha."):
-        if reiniciar_campana(log=st.warning):
+        if reiniciar_campana(respaldar=guardar_copia, log=st.warning):
             st.success("Campaña reiniciada.")
             st.session_state.metricas_carga = _DEFAULTS["metricas_carga"].copy()
+            st.session_state.avisos_carga = {"sin_correo": [], "hojas_sin_correo": []}
+            st.session_state.plan_correos = None
             st.rerun()
 
 # ==========================================
@@ -204,6 +201,7 @@ if menu == "Procesamiento de archivos":
 
             if st.button("📥 Procesar e Importar Excels", type="primary"):
                 total_nuevos = total_existian = 0
+                sin_correo, hojas_sin_correo = [], []
                 with st.spinner("Importando bases de datos..."):
                     for excel_file in excel_files:
                         nombre_archivo = excel_file.name
@@ -216,6 +214,8 @@ if menu == "Procesamiento de archivos":
                             res = cargar_excel(temp_excel, hojas_a_cargar, log=lambda m: None)
                             total_nuevos += res["nuevos"]
                             total_existian += res["ya_existian"]
+                            sin_correo += res["sin_correo"]
+                            hojas_sin_correo += [f"'{h}' de '{nombre_archivo}'" for h in res["hojas_sin_correo"]]
                             for h in res["hojas_con_error"]:
                                 st.warning(f"Pestaña '{h}' de '{nombre_archivo}' NO se cargó (revisa ID/Nombre).")
                         finally:
@@ -227,12 +227,79 @@ if menu == "Procesamiento de archivos":
                 st.session_state.metricas_carga = {
                     "nuevos": total_nuevos, "ya_existian": total_existian,
                     "total_db": verificar_completitud()["total_lista"]}
+                st.session_state.avisos_carga = {"sin_correo": sin_correo,
+                                                 "hojas_sin_correo": hojas_sin_correo}
 
         st.markdown("### Resumen de Carga Actual")
         m1, m2, m3 = st.columns(3)
         m1.metric("Total en Lista de Destinatarios", verificar_completitud()["total_lista"])
         m2.metric("Registros Nuevos Agregados", st.session_state.metricas_carga["nuevos"])
         m3.metric("Registros que ya Existían", st.session_state.metricas_carga["ya_existian"])
+
+        av = st.session_state.avisos_carga
+        for h in av["hojas_sin_correo"]:
+            st.warning(f"La pestaña {h} no tiene ningún correo válido. ¿La columna se llama "
+                       "«Correo» o «Correo electrónico»?")
+        if av["sin_correo"]:
+            st.warning(f"{len(av['sin_correo'])} persona(s) sin correo válido en el Excel cargado. "
+                       "Corrígelas y usa «Actualizar correos» (abajo).")
+            with st.expander("Ver quiénes"):
+                st.write(", ".join(av["sin_correo"]))
+
+        st.divider()
+        with st.expander("✏️ Actualizar correos de personas ya cargadas"):
+            st.caption("Solo cambia el correo: no agrega personas, no cambia nombres y no borra nada. "
+                       "Las personas con envío «sin correo» o «fallido» vuelven a la cola; "
+                       "a quienes ya se les envió NO se les reenvía.")
+            f_cor = st.file_uploader("Excel con los correos corregidos", type=["xlsx", "xls"],
+                                     key="excel_correos")
+            if f_cor:
+                temp_cor = f"temp_correos_{f_cor.name}"
+                with open(temp_cor, "wb") as f:
+                    f.write(f_cor.getbuffer())
+                try:
+                    hojas_cor = listar_hojas(temp_cor)
+                    sel_cor = st.multiselect("Pestañas a revisar:", hojas_cor, default=hojas_cor,
+                                             key="hojas_correos")
+                    if st.button("🔍 Revisar cambios", key="btn_revisar_correos"):
+                        st.session_state.plan_correos = planificar_actualizacion_correos(temp_cor, sel_cor)
+                except Exception as e:
+                    st.error(f"No se pudo leer el Excel: {e}")
+                finally:
+                    if os.path.exists(temp_cor):
+                        try:
+                            os.remove(temp_cor)
+                        except PermissionError:
+                            pass
+
+            plan = st.session_state.plan_correos
+            if plan:
+                if plan["cambios"]:
+                    st.dataframe(pd.DataFrame([{
+                        "Nombre": c["nombre"], "Correo actual": c["correo_anterior"] or "(vacío)",
+                        "Correo nuevo": c["correo_nuevo"], "Estado del envío": c["estado_envio"],
+                        "Qué pasará": c["accion"]} for c in plan["cambios"]]),
+                        width="stretch", hide_index=True)
+                else:
+                    st.info("No hay correos para actualizar.")
+                st.caption(f"Sin cambios: {plan['sin_cambio']} · Correos vacíos en el Excel "
+                           f"(no se borra nada): {plan['sin_correo_en_excel']}")
+                for titulo, clave in (("No están en la base (se ignoran)", "no_encontrados"),
+                                      ("El ID no coincide con la base (se ignoran)", "id_distinto"),
+                                      ("Correo inválido o nombre repetido (se ignoran)", "invalidos"),
+                                      ("Pestañas con problemas", "hojas_con_error")):
+                    if plan[clave]:
+                        with st.expander(f"⚠️ {titulo}: {len(plan[clave])}"):
+                            st.write("\n".join(f"- {x}" for x in plan[clave]))
+                if st.button("✅ Aplicar actualización", type="primary", key="btn_aplicar_correos",
+                             disabled=pipe.activo or not plan["cambios"]):
+                    try:
+                        r = aplicar_actualizacion_correos(plan, log=lambda m: None)
+                        st.session_state.plan_correos = None
+                        st.success(f"{r['actualizados']} correo(s) actualizados; "
+                                   f"{r['reencolados']} envío(s) vuelven a la cola.")
+                    except Exception as e:
+                        st.error(str(e))
 
     with sub_tab2:
         st.subheader("División y Reconocimiento Óptico (OCR)")
@@ -323,17 +390,21 @@ elif menu == "Envío Masivo de Correos":
     st.divider()
 
     por_enviar = pipe.estado()["por_enviar"]
+    cupo = pipe.cupo_hora()
     tope = st.number_input(
-        "Tope de envíos en esta ejecución", min_value=1, step=10, value=CFG.tope_envios,
-        help="Limita cuántos correos salen cada vez, para no saturar el dominio ni caer en spam. "
-             "Lo que no alcance queda pendiente y sale en la siguiente ejecución.")
-    st.caption(f"Cartas listas por enviar: **{por_enviar}**. "
-               f"Ahora se enviarán **{min(int(tope), por_enviar)}**"
-               + (f"; las otras {por_enviar - int(tope)} quedarán pendientes." if por_enviar > tope else "."))
-    autorizado = confirmar_envio_real("conf_real_envio")
+        "Tope de envíos en esta ejecución", min_value=1, step=1, value=CFG.tope_envios,
+        help="Limita cuántos correos salen cada vez. Lo que no alcance queda pendiente y "
+             "sale en la siguiente ejecución.")
+    sin_cupo = cupo["limite"] > 0 and cupo["disponibles"] == 0
+    saldran = min(int(tope), por_enviar, cupo["disponibles"] if cupo["limite"] else por_enviar)
+    st.caption(f"Cartas listas por enviar: **{por_enviar}**. Ahora se enviarán **{saldran}**"
+               + (f"; las otras {por_enviar - saldran} quedarán pendientes." if por_enviar > saldran else "."))
+    if cupo["limite"]:
+        st.caption(f"Cuota por hora: **{cupo['usados']} de {cupo['limite']}** usados en la última hora "
+                   f"(ritmo máximo: {CFG.max_por_minuto} por minuto)."
+                   + (f" Se libera un cupo a las **{cupo['libre_a']:%H:%M}**." if sin_cupo else ""))
     if st.button("🚀 Iniciar envío masivo", type="primary",
-                 disabled=pipe.activo or bool(malos) or not pie_ok or not autorizado
-                 or por_enviar == 0):
+                 disabled=pipe.activo or bool(malos) or not pie_ok or por_enviar == 0 or sin_cupo):
         try:
             pipe.iniciar(plantilla_actual(), cliente=crear_cliente(), tope=int(tope))
             st.rerun()
@@ -374,20 +445,30 @@ elif menu == "Monitoreo y Reportes":
                   help=f"Destinatarios aún sin carta: {v['destinatarios_pendientes']}")
         st.markdown("---")
 
-        st.subheader("🔍 Auditoría de Registros en SQLite (DataFrame)")
-        con = conectar()
-        try:
-            df = pd.read_sql_query("SELECT * FROM destinatarios", con)
-        finally:
-            con.close()
-        if df.empty:
+        st.subheader("🔍 Seguimiento por persona")
+        seg = consultar_seguimiento()
+        if seg.empty:
             st.info("📭 No hay registros en la base de datos local actualmente.")
         else:
-            filtro = st.selectbox("Filtrar registros por estado:",
-                                  ["Todos"] + sorted(df["estado"].dropna().unique()),
-                                  key="filtro_estado_db")
-            st.dataframe(df if filtro == "Todos" else df[df["estado"] == filtro],
-                         width="stretch", hide_index=True)
+            f1, f2 = st.columns(2)
+            f_carta = f1.selectbox("Carta:", ["Todas"] + sorted(seg["Carta"].unique()), key="f_carta")
+            f_envio = f2.selectbox("Envío:", ["Todos"] + sorted(seg["Envío"].unique()), key="f_envio_tabla")
+            vista = seg
+            if f_carta != "Todas":
+                vista = vista[vista["Carta"] == f_carta]
+            if f_envio != "Todos":
+                vista = vista[vista["Envío"] == f_envio]
+            st.dataframe(vista, width="stretch", hide_index=True)
+            st.download_button("📥 Descargar esta tabla (Excel)",
+                               data=excel_a_bytes({"Seguimiento": vista}),
+                               file_name="seguimiento.xlsx", mime=MIME_XLSX, key="dl_seguimiento")
+
+        rev = consultar_por_revisar()
+        if not rev.empty:
+            with st.expander(f"⚠️ Páginas por revisar manualmente: {len(rev)}"):
+                st.caption("Estas páginas no se asignaron a nadie con certeza, por eso no aparecen "
+                           "en la tabla de seguimiento.")
+                st.dataframe(rev, width="stretch", hide_index=True)
 
     with tab2:
         st.subheader("Indicadores de Despacho (Azure Communication Services)")
@@ -442,6 +523,6 @@ elif menu == "Monitoreo y Reportes":
                 st.download_button(
                     label="📥 Descargar reporte_control.xlsx", data=f.read(),
                     file_name="reporte_control.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                    mime=MIME_XLSX)
         else:
             st.error("No se pudo generar el reporte (verifica que no esté abierto en Excel).")
