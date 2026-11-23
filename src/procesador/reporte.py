@@ -9,32 +9,68 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from .config import CARPETA_REPORTES, RUTA_DB
-from .db import conectar
+from .db import conectar, leer_meta
 from .verificacion import mostrar_verificacion, verificar_completitud
 
 AMARILLO = "FFE605"  # color institucional (el mismo del banner de la app)
 
-# Colores por estado: (relleno, texto)
+# ----------------------------------------------------------------------
+# Vocabulario del "Estado final" (una sola columna para todo el recorrido)
+# ----------------------------------------------------------------------
+# Estado de ENTREGA que informa ACS -> (etiqueta, gravedad). Con varios correos por persona
+# se muestra el peor resultado (mayor gravedad).
+ENTREGA_ACS = {
+    "Expanded": ("Enviado (sin confirmar)", 0),  # lista de distribución: aún sin resultado final
+    "Delivered": ("Entregado", 1),
+    "FilteredSpam": ("Spam", 2),
+    "Quarantined": ("Cuarentena", 3),
+    "Suppressed": ("Suprimido", 4),
+    "Failed": ("No entregado", 5),
+    "Bounced": ("Rebotado", 6),
+}
+_ESTADO_ENVIO = {
+    "SIN_CORREO": "Sin correo", "FALLIDO": "Falló el envío", "INCIERTO": "Envío incierto",
+    "ENVIANDO": "Enviando", "PENDIENTE": "Lista para enviar",
+}
+ESTADOS_PROBLEMA_ENTREGA = ("Rebotado", "No entregado", "Suprimido", "Spam", "Cuarentena")
+
 _VERDE, _AMBAR, _ROJO = ("C6EFCE", "006100"), ("FFEB9C", "9C5700"), ("FFC7CE", "9C0006")
 _COLOR_ESTADO = {
-    "OK": _VERDE, "ENVIADO": _VERDE,
-    "REVISAR": _AMBAR, "DUPLICADO_REVISAR": _AMBAR, "PENDIENTE": _AMBAR,
-    "ENVIANDO": _AMBAR, "INCIERTO": _AMBAR, "SIN CARTA": _AMBAR,
-    "SIN_MATCH": _ROJO, "ERROR": _ROJO, "FALLIDO": _ROJO, "SIN_CORREO": _ROJO,
+    "Entregado": _VERDE,
+    "Lista para enviar": _AMBAR, "Enviando": _AMBAR, "Enviado (sin confirmar)": _AMBAR,
+    "Carta por revisar": _AMBAR, "Sin carta": _AMBAR, "Envío incierto": _AMBAR,
+    "Rebotado": _ROJO, "No entregado": _ROJO, "Suprimido": _ROJO, "Spam": _ROJO,
+    "Cuarentena": _ROJO, "Sin correo": _ROJO, "Falló el envío": _ROJO,
+    # estados de página (hoja "Por revisar")
+    "REVISAR": _AMBAR, "DUPLICADO_REVISAR": _AMBAR, "SIN_MATCH": _ROJO, "ERROR": _ROJO,
 }
-_COL_ESTADO = {"Carta", "Envío", "Estado"}  # columnas que se colorean
-_COL_LARGAS = {"Observación", "Texto leído (OCR)", "Indicador"}  # columnas con texto largo: ajuste de línea
+_COL_ESTADO = {"Estado final", "Entrega", "Estado"}  # columnas que se colorean
+_COL_LARGAS = {"Observación", "Texto leído (OCR)", "Indicador", "Motivo"}  # ajuste de línea
 
-_SQL_SEGUIMIENTO = """
-SELECT d.id_excel AS "ID", d.nombre AS "Nombre", d.cargo AS "Cargo",
+_SQL_BASE = """
+SELECT d.id AS x_did, d.id_excel AS "ID", d.nombre AS "Nombre", d.cargo AS "Cargo",
        d.entidad AS "Entidad", d.correo AS "Correo",
-       COALESCE(p.estado, 'SIN CARTA') AS "Carta",
-       COALESCE(e.estado, '—') AS "Envío",
-       e.enviado_en AS "Enviado el", e.correo AS "Enviado a", e.error AS "Observación"
+       p.estado AS x_carta, e.estado AS x_envio, e.message_id AS x_mid, e.error AS x_error,
+       e.enviado_en AS "Enviado el", e.correo AS "Enviado a"
 FROM destinatarios d
 LEFT JOIN paginas p ON p.destinatario_id = d.id AND p.archivo = d.archivo
 LEFT JOIN envios e ON e.destinatario_id = d.id
 ORDER BY d.excel_origen, d.pestana, CAST(d.id_excel AS INTEGER), d.id_excel
+"""
+
+_SQL_ENTREGAS = """
+SELECT LOWER(message_id) AS mid, destinatario, estado, detalle, smtp, rebote_permanente
+FROM entregas
+"""
+
+_SQL_DETALLE_ENTREGAS = """
+SELECT en.fecha_evento AS "Hora", d.nombre AS "Nombre", en.destinatario AS "Correo",
+       en.estado AS _estado, en.detalle AS _detalle, en.smtp AS "Código SMTP",
+       en.rebote_permanente AS _permanente
+FROM entregas en
+LEFT JOIN envios e ON LOWER(e.message_id) = en.message_id
+LEFT JOIN destinatarios d ON d.id = e.destinatario_id
+ORDER BY en.fecha_evento DESC
 """
 
 _SQL_POR_REVISAR = """
@@ -58,11 +94,67 @@ def _consultar(sql, ruta_db):
         con.close()
 
 
+def _etiqueta_entrega(estado):
+    return ENTREGA_ACS.get(estado, (f"Entrega: {estado}", 0))
+
+
+def _texto_entrega(detalle, smtp, permanente):
+    partes = [p for p in ((detalle or "").strip(), f"SMTP {smtp}" if smtp else "") if p]
+    texto = " · ".join(partes)
+    if permanente == 1:
+        texto += " (rebote permanente)" if texto else "Rebote permanente"
+    return texto
+
+
+def _peor_entrega_por_mensaje(entregas):
+    """{message_id: (etiqueta, gravedad, texto)} con el peor resultado entre sus destinatarios."""
+    peor = {}
+    for f in entregas.itertuples(index=False):
+        etiqueta, gravedad = _etiqueta_entrega(f.estado)
+        actual = peor.get(f.mid)
+        if actual is None or gravedad > actual[1]:
+            peor[f.mid] = (etiqueta, gravedad, _texto_entrega(f.detalle, f.smtp, f.rebote_permanente))
+    return peor
+
+
+def _estado_final(carta, envio, entrega):
+    if envio == "ENVIADO":
+        return entrega[0] if entrega else "Enviado (sin confirmar)"
+    if envio in _ESTADO_ENVIO:
+        return _ESTADO_ENVIO[envio]
+    return {"OK": "Lista para enviar", "REVISAR": "Carta por revisar"}.get(carta, "Sin carta")
+
+
 def consultar_seguimiento(ruta_db=RUTA_DB):
-    """Una fila por persona: sus datos, estado de la carta y estado del envío."""
-    df = _consultar(_SQL_SEGUIMIENTO, ruta_db)
-    df["Enviado el"] = df["Enviado el"].str.replace("T", " ", regex=False)
-    return df.fillna("")
+    """
+    Una fila por persona con UNA sola columna de estado ("Estado final") que cubre todo el
+    recorrido: sin carta → lista para enviar → enviado → entregado / rebotado / etc.
+    """
+    base = _consultar(_SQL_BASE, ruta_db)
+    peor = _peor_entrega_por_mensaje(_consultar(_SQL_ENTREGAS, ruta_db))
+
+    estados, observaciones = [], []
+    for f in base.itertuples(index=False):
+        entrega = peor.get((f.x_mid or "").lower()) if f.x_envio == "ENVIADO" else None
+        estados.append(_estado_final(f.x_carta, f.x_envio, entrega))
+        observaciones.append((entrega[2] if entrega and entrega[2] else f.x_error) or "")
+
+    base["Estado final"] = estados
+    base["Observación"] = observaciones
+    base["Enviado el"] = base["Enviado el"].str.replace("T", " ", regex=False)
+    columnas = ["ID", "Nombre", "Cargo", "Entidad", "Correo", "Estado final",
+                "Enviado el", "Enviado a", "Observación"]
+    return base[columnas].fillna("")
+
+
+def consultar_detalle_entregas(ruta_db=RUTA_DB):
+    """Un evento de entrega por fila (lo último que ACS informó de cada correo)."""
+    df = _consultar(_SQL_DETALLE_ENTREGAS, ruta_db)
+    df["Entrega"] = [_etiqueta_entrega(e)[0] for e in df["_estado"]]
+    df["Motivo"] = [_texto_entrega(d, s, p) for d, s, p in
+                    zip(df["_detalle"], df["Código SMTP"], df["_permanente"])]
+    df["Hora"] = df["Hora"].str.replace("T", " ", regex=False)
+    return df[["Hora", "Nombre", "Correo", "Entrega", "Motivo", "Código SMTP"]].fillna("")
 
 
 def consultar_por_revisar(ruta_db=RUTA_DB):
@@ -132,20 +224,27 @@ def excel_a_bytes(hojas):
 # ----------------------------------------------------------------------
 # Excel de control
 # ----------------------------------------------------------------------
-def _construir_resumen(v, seguimiento, por_revisar):
-    envio = seguimiento["Envío"].value_counts()
-    problemas = sum(envio.get(k, 0) for k in ("FALLIDO", "SIN_CORREO", "INCIERTO"))
+def _construir_resumen(v, seguimiento, por_revisar, ultima_sync):
+    n = seguimiento["Estado final"].value_counts()
+
+    def cuenta(*estados):
+        return int(sum(n.get(e, 0) for e in estados))
+
     return pd.DataFrame(
         [
             ("Generado el", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+            ("Última sincronización con ACS", ultima_sync or "Nunca"),
             ("Estado del proceso", v["estado"]),
             ("Destinatarios en la lista", v["total_lista"]),
-            ("Cartas asignadas con certeza (OK)", int((seguimiento["Carta"] == "OK").sum())),
+            ("Entregados", cuenta("Entregado")),
+            ("Enviados, sin confirmar la entrega", cuenta("Enviado (sin confirmar)")),
+            ("Rebotados, suprimidos o no entregados", cuenta("Rebotado", "Suprimido", "No entregado")),
+            ("Spam o cuarentena", cuenta("Spam", "Cuarentena")),
+            ("Pendientes de envío", cuenta("Lista para enviar", "Enviando")),
+            ("Con problema de envío (sin correo, fallido o incierto)",
+             cuenta("Sin correo", "Falló el envío", "Envío incierto")),
+            ("Sin carta asignada o por revisar", cuenta("Sin carta", "Carta por revisar")),
             ("Páginas por revisar manualmente", len(por_revisar)),
-            ("Destinatarios sin carta asignada", int((seguimiento["Carta"] == "SIN CARTA").sum())),
-            ("Correos enviados", int(envio.get("ENVIADO", 0))),
-            ("Pendientes de envío", int(envio.get("PENDIENTE", 0))),
-            ("Con problema de envío (fallido, sin correo o incierto)", int(problemas)),
         ],
         columns=["Indicador", "Valor"],
     )
@@ -159,13 +258,14 @@ def generar_reporte_control(
 ):
     """
     Genera el Excel de control con tres hojas: Resumen, Seguimiento (una fila por
-    persona) y Por revisar (páginas no asignadas). Es una vista de la BD: se puede
-    regenerar siempre. Devuelve la ruta, o None si el archivo está abierto en Excel.
+    persona, con su estado final) y Por revisar (páginas no asignadas). Es una vista de la
+    BD: se puede regenerar siempre. Devuelve la ruta, o None si el archivo está abierto.
     """
     os.makedirs(carpeta_reportes, exist_ok=True)
     v = verificar_completitud(ruta_db)
     seguimiento = consultar_seguimiento(ruta_db)
     por_revisar = consultar_por_revisar(ruta_db)
+    ultima_sync = (leer_meta("ultima_sync", ruta_db) or "").replace("T", " ")
 
     para_anotar = por_revisar.copy()  # columnas para anotar a mano
     para_anotar["Resuelto (Sí/No)"] = ""
@@ -174,7 +274,7 @@ def generar_reporte_control(
     ruta = os.path.join(carpeta_reportes, nombre)
     try:
         _escribir_excel(ruta, {
-            "Resumen": _construir_resumen(v, seguimiento, por_revisar),
+            "Resumen": _construir_resumen(v, seguimiento, por_revisar, ultima_sync),
             "Seguimiento": seguimiento,
             "Por revisar": para_anotar,
         })
