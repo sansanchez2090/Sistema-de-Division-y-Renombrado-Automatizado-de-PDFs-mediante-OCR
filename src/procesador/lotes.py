@@ -159,7 +159,9 @@ def _procesar_pagina(
 
     texto_norm = normalizar_texto(ocr_pagina(pdf_path, num))
     candidatos = [(i, normalizados[i], estados[i]) for i in normalizados]
-    dest_id, estado_dest, puntaje, ambiguo = buscar_destinatario(texto_norm, candidatos)
+    dest_id, estado_dest, puntaje, ambiguo = buscar_destinatario(
+        texto_norm, candidatos
+    )
 
     estado_pag, base = _clasificar(dest_id, estado_dest, ambiguo, nombres, lote_id, num)
     ruta = ruta_disponible(carpeta_salida, base)
@@ -211,7 +213,8 @@ def procesar_lote(
     - Commit tras CADA página.
 
     Estados de página: OK, REVISAR (ambiguo), DUPLICADO_REVISAR, SIN_MATCH, ERROR.
-    Devuelve un dict con el resumen de esta ejecución (o None si no hizo nada).
+    Devuelve un dict con el resumen de esta ejecución; {'ya_procesado': True, ...} si el
+    PDF ya estaba completo; o None si no se pudo hacer nada (por ejemplo, lista vacía).
     """
     inicio = time.time()
     os.makedirs(carpeta_salida, exist_ok=True)
@@ -226,8 +229,8 @@ def procesar_lote(
         lector = PdfReader(pdf_path)
         total = len(lector.pages)
         lote = _abrir_lote(con, pdf_path, calcular_hash(pdf_path), total, log)
-        if lote is None:
-            return None
+        if lote is None:  # mismo PDF ya procesado por completo: se avisa a la interfaz
+            return {"ya_procesado": True, "total_paginas": total}
         lote_id, previas, duracion_previa = lote
 
         pendientes_antes = sum(1 for e in maestra[2].values() if e == "Pendiente")
@@ -253,15 +256,8 @@ def procesar_lote(
 
             try:
                 estado_pag = _procesar_pagina(
-                    con,
-                    pdf_path,
-                    lector,
-                    num,
-                    total,
-                    lote_id,
-                    maestra,
-                    carpeta_salida,
-                    log,
+                    con, pdf_path, lector, num, total, lote_id,
+                    maestra, carpeta_salida, log,
                 )
                 cont[estado_pag] += 1
                 errores_seguidos = 0
@@ -285,11 +281,7 @@ def procesar_lote(
         segundos = time.time() - inicio
         con.execute(
             "UPDATE lotes SET estado=?, duracion_seg=? WHERE id=?",
-            (
-                "CANCELADO" if cancelado else "COMPLETO",
-                duracion_previa + segundos,
-                lote_id,
-            ),
+            ("CANCELADO" if cancelado else "COMPLETO", duracion_previa + segundos, lote_id),
         )
         con.commit()
         pendientes_despues = con.execute(
@@ -334,13 +326,9 @@ def procesar_carpeta(
         try:
             r = procesar_lote(
                 os.path.join(carpeta, nombre),
-                ruta_db,
-                carpeta_salida,
-                log,
-                progreso,
-                detener,
+                ruta_db, carpeta_salida, log, progreso, detener,
             )
-            if r:
+            if r and not r.get("ya_procesado"):
                 resumenes.append(r)
         except Exception as e:
             log(f"[ERROR] No se pudo procesar '{nombre}': {e}")
