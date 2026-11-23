@@ -14,5 +14,9 @@ rapidfuzz>=3.0
 azure-communication-email>=1.1.0
 azure-core>=1.29  # lo importa directamente envios/cliente.py (azure.core.exceptions)
 
+# Seguimiento de entrega (Azure Monitor / Log Analytics)
+azure-monitor-query>=2.0
+azure-identity>=1.15  # identidad administrada de la VM
+
 # Pruebas
 pytest>=8.0
