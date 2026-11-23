@@ -5,6 +5,7 @@ mientras el primero sigue trabajando. La BD (tabla `envios`) hace de cola.
 
 import threading
 from collections import deque
+from datetime import datetime, timedelta
 
 from procesador.config import CARPETA_SALIDA, RUTA_DB
 from procesador.db import conectar
@@ -61,6 +62,28 @@ class PipelineEnvio:
             "logs": list(self._logs)[-100:],
         }
 
+    def cupo_hora(self):
+        """
+        Cuota horaria (ventana móvil de 60 min, contando correos ENVIADO).
+        Devuelve {limite, usados, disponibles, libre_a}; limite 0 = sin control.
+        `libre_a` es cuándo se libera un cupo, si hoy no queda ninguno.
+        """
+        limite = self._cfg.max_por_hora
+        if limite <= 0:
+            return {"limite": 0, "usados": 0, "disponibles": None, "libre_a": None}
+        desde = (datetime.now() - timedelta(hours=1)).isoformat(timespec="seconds")
+        con = conectar(self._ruta_db)
+        try:
+            usados, mas_antiguo = repo.enviados_desde(con, desde)
+        finally:
+            con.close()
+        disponibles = max(0, limite - usados)
+        libre_a = None
+        if disponibles == 0 and mas_antiguo:
+            libre_a = datetime.fromisoformat(mas_antiguo) + timedelta(hours=1)
+        return {"limite": limite, "usados": usados, "disponibles": disponibles,
+                "libre_a": libre_a}
+
     # -- control ----------------------------------------------------------------
     def iniciar(self, plantilla: Plantilla = None, carpeta_pdfs=None, tarea_proceso=None,
                 *, pdf_path=None, enviar=True, cliente=None, tope=None):
@@ -69,7 +92,7 @@ class PipelineEnvio:
         enviar=True: envía en lotes mientras procesa; False: solo procesa.
         cliente: cliente de correo para ESTA ejecución (ACS real o simulado).
         tope: máximo de correos a enviar en esta ejecución (None = sin tope). Lo que no
-        alcance queda PENDIENTE y sale en la siguiente ejecución.
+              alcance queda PENDIENTE y sale en la siguiente ejecución.
         tarea_proceso: callable(detener_event) para sustituir el procesamiento (tests).
         """
         if self.activo:
@@ -83,6 +106,17 @@ class PipelineEnvio:
             self._cfg.cargar_inline(self._cfg.pie_html())  # falla ya si falta el pie o el logo
             self._cfg.pie_texto()
             self._enviador = Enviador(cliente, self._cfg, self._carpeta_salida, self.log)
+
+            cupo = self.cupo_hora()  # respeta la cuota por hora aunque se pulse varias veces
+            if cupo["limite"] > 0:
+                if cupo["disponibles"] <= 0:
+                    raise ValueError(
+                        f"Cupo por hora agotado ({cupo['usados']} de {cupo['limite']} en la "
+                        f"última hora). Podrás enviar de nuevo a las {cupo['libre_a']:%H:%M}."
+                    )
+                tope = cupo["disponibles"] if tope is None else min(tope, cupo["disponibles"])
+                self.log(f"[ENVÍO] Cupo por hora: {cupo['usados']}/{cupo['limite']} usados; "
+                         f"se enviarán hasta {tope}.")
 
         if tarea_proceso is None and pdf_path:
             tarea_proceso = lambda detener: procesar_lote(  # noqa: E731
@@ -112,12 +146,12 @@ class PipelineEnvio:
 
         self._hilos = [
             threading.Thread(target=self._run_proceso, args=(tarea_proceso,),
-            name="proceso", daemon=True)
+                             name="proceso", daemon=True)
         ]
         if enviar:
             self._hilos.append(
                 threading.Thread(target=self._run_envio, args=(plantilla, tope),
-                name="envio", daemon=True)
+                                 name="envio", daemon=True)
             )
         else:
             self._fases["envio"] = "OMITIDO"
@@ -152,7 +186,8 @@ class PipelineEnvio:
         try:
             while not self._parar_envio.is_set():
                 if restantes is not None and restantes <= 0:
-                    self.log(f"[ENVÍO] Tope de {tope} envío(s) alcanzado. Lo que falte queda ""PENDIENTE para la próxima ejecución.")
+                    self.log(f"[ENVÍO] Tope de {tope} envío(s) alcanzado. Lo que falte queda "
+                             "PENDIENTE para la próxima ejecución.")
                     break
                 # Se lee el flag ANTES de consultar la BD: si el proceso termina justo
                 # después, la siguiente vuelta aún recoge lo último que escribió.
