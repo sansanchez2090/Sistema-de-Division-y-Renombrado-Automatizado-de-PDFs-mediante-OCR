@@ -16,6 +16,7 @@ Está pensada para correr en una **máquina virtual de Azure**, donde también q
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Arquitectura en Azure](#arquitectura-en-azure)
 - [Paso 1. Preparar Azure Communication Services](#paso-1-preparar-azure-communication-services)
+- [Paso 1b. Seguimiento de entrega (Azure Monitor)](#paso-1b-seguimiento-de-entrega-azure-monitor)
 - [Paso 2. Preparar la VM](#paso-2-preparar-la-vm)
 - [Paso 3. Configuración (`.env`)](#paso-3-configuración-env)
 - [Paso 4. Ejecutar](#paso-4-ejecutar)
@@ -52,7 +53,9 @@ Los datos que genera la app (base de datos SQLite, PDFs divididos, PDFs subidos,
 Usuario ──(SSH / Bastion / VPN)──► VM de Azure ──► Azure Communication Services (Email)
                                     │                         │
                                     │                         └─► Correo con la carta (PDF) adjunta
-                                    ├─ Streamlit (app.py)
+                                    │                         └─► Logs de entrega ──► Log Analytics ──┐
+                                    │                                                                   │
+                                    ├─ Streamlit (app.py) ◄── identidad administrada (solo lectura) ────┘
                                     ├─ Tesseract + Poppler (OCR local)
                                     └─ Disco local: DIR_DATOS (SQLite + PDFs + reportes)
 ```
@@ -78,6 +81,23 @@ Se hace una sola vez, en el portal de Azure.
 5. Revisa las **cuotas de envío** de tu suscripción (por minuto y por hora) en la documentación de ACS y el portal. Ajusta con ellas `MAX_POR_MINUTO`, `MAX_POR_HORA` y `TOPE_ENVIOS` (ver [`.env`](#paso-3-configuración-env)).
 
 > **Adjuntos en línea (logo):** el logo del pie viaja como imagen adjunta dentro de cada correo. Microsoft marca esta función de ACS como _preview_. Pruébala enviándote un correo antes de la campaña real.
+
+## Paso 1b. Seguimiento de entrega (Azure Monitor)
+
+`ENVIADO` solo significa que ACS aceptó el correo. Para saber si **llegó o rebotó** la app consulta los registros de entrega de ACS en Log Analytics. Es opcional: sin esto la app funciona igual, pero la pestaña _Rebotes y Reporte final_ mostrará los envíos como «Enviado, sin confirmar». Se hace una sola vez:
+
+1. Crea (o reutiliza) un **Log Analytics workspace**.
+2. En el recurso de **Communication Services → Monitoring → Diagnostic settings → Add diagnostic setting**, marca la categoría **Email Status Update** (opcional: _Email Send Mail_), y elige _Send to Log Analytics workspace_ con el workspace del punto 1.
+3. En la VM, activa la **identidad administrada asignada por el sistema** (_VM → Identity → System assigned → On_).
+4. En el **workspace**, _Access control (IAM) → Add role assignment_: rol **Log Analytics Reader** para esa identidad.
+5. Copia el **Workspace ID** (_Log Analytics workspace → Overview_) y ponlo en el `.env` como `LOG_ANALYTICS_WORKSPACE_ID`.
+
+Notas:
+
+- Los registros solo existen para correos enviados **después** de activar el diagnóstico, y pueden tardar varios minutos en aparecer.
+- **Prueba única de rebote:** antes de la campaña, envía un correo a una dirección inexistente de un dominio válido y confirma que aparece como «Rebotado» en la pestaña. Así compruebas toda la cadena.
+- **«Entregado» significa que el servidor del destinatario aceptó el correo**, no que llegó a la bandeja de entrada ni que lo leyeron.
+- Desde la VM, la autenticación usa `DefaultAzureCredential`; en un equipo de desarrollo funcionará con `az login`.
 
 ## Paso 2. Preparar la VM
 
@@ -124,18 +144,19 @@ chmod 600 .env              # solo tu usuario puede leerlo
 Copy-Item .env.example .env # Windows
 ```
 
-| Variable                          | Obligatoria                        | Descripción                                                                                                      |
-| --------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `DIR_DATOS`                       | No (por defecto `.`)               | Carpeta donde se guardan base de datos, PDFs, reportes y respaldos. Se crea sola. Debe ser disco local.          |
-| `ACS_CONNECTION_STRING`           | **Sí** (para enviar)               | Cadena de conexión de Communication Services.                                                                    |
-| `ACS_REMITENTE`                   | **Sí** (para enviar)               | Dirección MailFrom de un dominio verificado.                                                                     |
-| `RUTA_PIE_HTML` / `RUTA_PIE_TXT`  | No                                 | Archivos del pie corporativo. Por defecto `pie_pagina.html` y `pie_pagina.txt`. Si faltan, **no se envía nada**. |
-| `RUTA_LOGO`                       | No                                 | Logo adjunto en línea en el pie. Por defecto `logo_procuraduria.jpg`.                                            |
-| `MAX_POR_MINUTO`                  | No (por defecto `30`)              | Ritmo máximo de salida, en correos por minuto. Ajústalo a tu cuota de ACS.                                       |
-| `MAX_POR_HORA`                    | No (por defecto `0` = sin control) | Cuota por hora de ACS, en ventana móvil de 60 minutos.                                                           |
-| `TOPE_ENVIOS`                     | No (por defecto `100`)             | Tope de correos por ejecución del botón de envío (editable en pantalla).                                         |
-| `RUTA_TESSERACT` / `RUTA_POPPLER` | Solo si no están en el `PATH`      | Rutas a los programas de OCR.                                                                                    |
-| `SQLITE_JOURNAL_MODE`             | No (por defecto `WAL`)             | Solo cambiar a `DELETE` si `DIR_DATOS` está en una unidad de red.                                                |
+| Variable                          | Obligatoria                        | Descripción                                                                                                                                                           |
+| --------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DIR_DATOS`                       | No (por defecto `.`)               | Carpeta donde se guardan base de datos, PDFs, reportes y respaldos. Se crea sola. Debe ser disco local.                                                               |
+| `ACS_CONNECTION_STRING`           | **Sí** (para enviar)               | Cadena de conexión de Communication Services.                                                                                                                         |
+| `ACS_REMITENTE`                   | **Sí** (para enviar)               | Dirección MailFrom de un dominio verificado.                                                                                                                          |
+| `RUTA_PIE_HTML` / `RUTA_PIE_TXT`  | No                                 | Archivos del pie corporativo. Por defecto `pie_pagina.html` y `pie_pagina.txt`. Si faltan, **no se envía nada**.                                                      |
+| `RUTA_LOGO`                       | No                                 | Logo adjunto en línea en el pie. Por defecto `logo_procuraduria.jpg`.                                                                                                 |
+| `LOG_ANALYTICS_WORKSPACE_ID`      | No                                 | ID del workspace de Log Analytics para el seguimiento de entrega (ver [Paso 1b](#paso-1b-seguimiento-de-entrega-azure-monitor)). Sin él no se consulta Azure Monitor. |
+| `MAX_POR_MINUTO`                  | No (por defecto `30`)              | Ritmo máximo de salida, en correos por minuto. Ajústalo a tu cuota de ACS.                                                                                            |
+| `MAX_POR_HORA`                    | No (por defecto `0` = sin control) | Cuota por hora de ACS, en ventana móvil de 60 minutos.                                                                                                                |
+| `TOPE_ENVIOS`                     | No (por defecto `100`)             | Tope de correos por ejecución del botón de envío (editable en pantalla).                                                                                              |
+| `RUTA_TESSERACT` / `RUTA_POPPLER` | Solo si no están en el `PATH`      | Rutas a los programas de OCR.                                                                                                                                         |
+| `SQLITE_JOURNAL_MODE`             | No (por defecto `WAL`)             | Solo cambiar a `DELETE` si `DIR_DATOS` está en una unidad de red.                                                                                                     |
 
 Notas:
 
@@ -207,7 +228,7 @@ El menú lateral tiene tres secciones. **Nada se envía hasta que pulses el bot�
 | Cargo   | `Cargo`                        | No                                                                 |
 | Entidad | `Entidad`                      | No                                                                 |
 
-Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si hay `Nombre` y `Nombre completo`, se usa `Nombre completo`.
+Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si dos filas tienen el mismo nombre, la app lo avisa al terminar la carga. Una carga normal **no modifica** a las personas ya existentes: para cambiar un correo usa _Actualizar correos_. Si hay `Nombre` y `Nombre completo`, se usa `Nombre completo`.
 
 **Avisos al cargar.** Al terminar la carga, la app avisa cuántas personas del Excel no tienen un correo válido (y las lista). Si **ninguna** fila de una pestaña tiene correo válido, avisa que probablemente el encabezado no se reconoció (debe ser `Correo` o `Correo electrónico`). Conviene corregirlo **antes** de procesar los PDFs.
 
@@ -219,7 +240,9 @@ Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si hay `N
 - Si **ya se le envió** (`ENVIADO`), solo se actualiza el dato: **no se reenvía** automáticamente. En la tabla de envíos queda el registro de a qué dirección salió. Los `INCIERTO` tampoco se tocan.
 - No se puede aplicar mientras hay un envío en curso.
 
-**Procesar lotes PDF.** Sube el PDF escaneado y pulsa **Iniciar OCR y División**. El proceso corre en segundo plano con barra de progreso y registro. Cada página se asigna a un destinatario y se guarda como un PDF con su nombre, dentro de `DIR_DATOS/pdfs_divididos`. Si el proceso se interrumpe, al volver a procesar el **mismo PDF** continúa donde quedó.
+**Procesar lotes PDF.** Sube el PDF escaneado y pulsa **Iniciar OCR y División**. El proceso corre en segundo plano con barra de progreso y registro. Cada página se asigna a un destinatario y se guarda como un PDF con su nombre, dentro de `DIR_DATOS/pdfs_divididos`. Si el proceso se interrumpe, al volver a procesar el **mismo PDF** continúa donde quedó; si ya estaba completo, la app muestra el aviso «PDF ya procesado». Si agregaste personas al Excel después, usa **Reintentar páginas sin coincidencia**: vuelve a cruzar solo las páginas `SIN_MATCH` con la lista actual, **sin repetir el OCR**.
+
+**Descargar los PDFs divididos.** Al final de esa pestaña hay una lista de lotes. En cada uno, **Preparar ZIP** empaqueta las cartas con coincidencia segura (`OK`) y aparece el botón de descarga. Es un ZIP por lote para que los archivos no sean enormes; así puedes guardar una copia fuera de la VM. Las páginas por revisar o sin coincidencia no se incluyen.
 
 ### 2. Envío masivo de correos
 
@@ -246,11 +269,15 @@ Para evitar caer en spam: usa un dominio propio verificado (SPF/DKIM), aumenta e
 
 ### 3. Monitoreo y reportes
 
-- Indicadores del OCR y una **tabla de seguimiento por persona**: sus datos, el estado de la carta, el estado del envío, la fecha, a qué dirección salió y el error si lo hubo. Se puede filtrar por carta y por envío, y el botón **Descargar esta tabla (Excel)** descarga exactamente lo que estás viendo.
-- Un desplegable con las **páginas por revisar**: no se asignaron a nadie con certeza, por eso no aparecen en la tabla por persona.
-- Estado de los envíos en vivo, con detalle del error de cada uno.
-- **Reintentar FALLIDOS** y **Reintentar INCIERTOS** (este último puede duplicar un correo; ver [Estados](#estados)).
-- **Excel de control**, con formato (encabezado amarillo institucional, estados en colores, filtros, listo para imprimir en horizontal) y tres hojas: _Resumen_ (indicadores clave), _Seguimiento_ (la misma tabla por persona) y _Por revisar_ (páginas no asignadas, con columnas para anotar a mano «Resuelto» y «Observación»).
+Tiene tres pestañas:
+
+- **Procesamiento y OCR**: indicadores del OCR y las páginas por revisar (no asignadas con certeza, por eso no aparecen en la tabla por persona).
+- **Envío masivo de correos**: estado de los envíos en vivo, con el error de cada uno, y los botones **Reintentar FALLIDOS** y **Reintentar INCIERTOS** (este último puede duplicar un correo; ver [Estados](#estados)).
+- **Rebotes y Reporte final**: resumen de entrega (Entregados, Enviados sin confirmar, Rebotados/suprimidos, Spam/cuarentena), tabla de entregas con motivo y código SMTP (filtro _Solo problemas / Todos / Entregados_), botón **Sincronizar ahora** con la hora de la última sincronización, y el **Excel de control**.
+
+La tabla de seguimiento por persona (disponible en pantalla y en el Excel) tiene un único **Estado final** por persona, con estos valores: `Entregado`, `Rebotado`, `Suprimido`, `Spam/Cuarentena`, `Enviado (sin confirmar)` y los estados previos al envío (`Pendiente`, `Sin correo`, `Fallido`, `Incierto`…). Se puede filtrar y descargar exactamente lo que se ve. La sincronización con Azure Monitor se hace sola al abrir la pestaña (máximo una vez cada 2 minutos) y antes de generar el Excel; si falla, el resto de la app sigue funcionando y se muestra el motivo.
+
+**Excel de control**: con formato (encabezado amarillo institucional, estados en colores, filtros, horizontal) y tres hojas: _Resumen_ (indicadores y hora de la última sincronización), _Seguimiento_ y _Por revisar_ (con columnas para anotar «Resuelto» y «Observación»).
 
 ### Menú lateral
 
@@ -284,7 +311,15 @@ Para evitar caer en spam: usa un dominio propio verificado (SPF/DKIM), aumenta e
 | `SIN_CORREO` | Correo vacío o con formato inválido. Corrige el Excel y reencola.                                                                                                        |
 | `INCIERTO`   | Hubo un corte y **no se sabe** si ACS lo aceptó (o la app se interrumpió a mitad de envío). No se reintenta solo, para no duplicar: verifica en ACS antes de reintentar. |
 
-> No hay seguimiento de entrega final (entregado, rebotado, spam). Para eso se necesitaría suscribirse a los eventos de entrega de ACS (Event Grid); no está implementado.
+**Entrega** (requiere el [Paso 1b](#paso-1b-seguimiento-de-entrega-azure-monitor))
+
+| Estado final              | Significado                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------- |
+| `Entregado`               | El servidor del destinatario aceptó el correo (no garantiza bandeja de entrada ni lectura). |
+| `Rebotado`                | El correo rebotó (buzón inexistente, etc.). Corrige la dirección en _Actualizar correos_.   |
+| `Suprimido`               | ACS no lo envió porque la dirección está en su lista de supresión.                          |
+| `Spam/Cuarentena`         | Filtrado como spam o puesto en cuarentena.                                                  |
+| `Enviado (sin confirmar)` | ACS lo aceptó pero aún no hay informe de entrega (puede tardar minutos).                    |
 
 ---
 
@@ -318,15 +353,16 @@ Prueba manual recomendada antes de la campaña (envía solo a tu propio correo):
 
 ## Solución de problemas
 
-| Síntoma                                                  | Qué revisar                                                                                                                       |
-| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| «No se encontró Tesseract / Poppler»                     | Instálalos y comprueba el `PATH`, o define `RUTA_TESSERACT` / `RUTA_POPPLER` en el `.env`. Usa el botón _Verificar Dependencias_. |
-| «Le falta el idioma español (spa)»                       | Instala `tesseract-ocr-spa` (Linux) o marca _Spanish_ al instalar Tesseract (Windows).                                            |
-| Todos quedan `SIN_CORREO`                                | El Excel no tiene la columna de correo con un encabezado aceptado (`Correo` o `Correo electrónico`).                              |
-| La pestaña del Excel no se carga                         | Falta la columna `Nombre`/`Nombre completo` o `ID`, o hay IDs repetidos.                                                          |
-| «No se encontró el pie de página corporativo»            | Verifica `pie_pagina.html` y `pie_pagina.txt` (o `RUTA_PIE_HTML` / `RUTA_PIE_TXT`).                                               |
-| «El pie usa el logo pero no se encontró…»                | Verifica `RUTA_LOGO`, o quita `cid:logo_pgn` del `pie_pagina.html`.                                                               |
-| Errores de ACS con código 429                            | Se superó la cuota. Baja `MAX_POR_MINUTO` y `TOPE_ENVIOS`. Los 429 se reintentan solos con espera.                                |
-| `database is locked`                                     | La base debe estar en disco local. Si `DIR_DATOS` es una unidad de red, usa `SQLITE_JOURNAL_MODE=DELETE`.                         |
-| Aviso «Import "envios" could not be resolved» en VS Code | Es solo del editor: usa el `pyrightconfig.json` / `.vscode/settings.json` del proyecto y selecciona el intérprete del `.venv`.    |
-| Cambié el `.env` y no pasa nada                          | Reinicia Streamlit: el `.env` se lee al arrancar.                                                                                 |
+| Síntoma                                                  | Qué revisar                                                                                                                                                                                                                                         |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| «No se encontró Tesseract / Poppler»                     | Instálalos y comprueba el `PATH`, o define `RUTA_TESSERACT` / `RUTA_POPPLER` en el `.env`. Usa el botón _Verificar Dependencias_.                                                                                                                   |
+| «Le falta el idioma español (spa)»                       | Instala `tesseract-ocr-spa` (Linux) o marca _Spanish_ al instalar Tesseract (Windows).                                                                                                                                                              |
+| «Enviado (sin confirmar)» para siempre                   | Falta `LOG_ANALYTICS_WORKSPACE_ID`, el diagnóstico _Email Status Update_ o el rol _Log Analytics Reader_ de la identidad (ver [Paso 1b](#paso-1b-seguimiento-de-entrega-azure-monitor)). El motivo aparece en la pestaña _Rebotes y Reporte final_. |
+| Todos quedan `SIN_CORREO`                                | El Excel no tiene la columna de correo con un encabezado aceptado (`Correo` o `Correo electrónico`).                                                                                                                                                |
+| La pestaña del Excel no se carga                         | Falta la columna `Nombre`/`Nombre completo` o `ID`, o hay IDs repetidos.                                                                                                                                                                            |
+| «No se encontró el pie de página corporativo»            | Verifica `pie_pagina.html` y `pie_pagina.txt` (o `RUTA_PIE_HTML` / `RUTA_PIE_TXT`).                                                                                                                                                                 |
+| «El pie usa el logo pero no se encontró…»                | Verifica `RUTA_LOGO`, o quita `cid:logo_pgn` del `pie_pagina.html`.                                                                                                                                                                                 |
+| Errores de ACS con código 429                            | Se superó la cuota. Baja `MAX_POR_MINUTO` y `TOPE_ENVIOS`. Los 429 se reintentan solos con espera.                                                                                                                                                  |
+| `database is locked`                                     | La base debe estar en disco local. Si `DIR_DATOS` es una unidad de red, usa `SQLITE_JOURNAL_MODE=DELETE`.                                                                                                                                           |
+| Aviso «Import "envios" could not be resolved» en VS Code | Es solo del editor: usa el `pyrightconfig.json` / `.vscode/settings.json` del proyecto y selecciona el intérprete del `.venv`.                                                                                                                      |
+| Cambié el `.env` y no pasa nada                          | Reinicia Streamlit: el `.env` se lee al arrancar.                                                                                                                                                                                                   |
