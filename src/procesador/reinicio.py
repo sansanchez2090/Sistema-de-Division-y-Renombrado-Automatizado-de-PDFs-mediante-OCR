@@ -21,12 +21,14 @@ def reiniciar_campana(
     carpeta_salida=CARPETA_SALIDA,
     carpeta_reportes=CARPETA_REPORTES,
     borrar_pdfs=True,
+    respaldar=True,
     log=print,
 ):
     """
-    Cierra la campaña: genera un reporte de control FINAL, hace un respaldo de
-    la BD, y vacía TODO (incluida la lista de destinatarios).
-    Si no se puede generar el reporte final, NO borra nada.
+    Cierra la campaña: genera un reporte de control FINAL, (opcionalmente) hace un
+    respaldo de la BD, y vacía TODO (incluida la lista de destinatarios).
+    El reporte final se genera siempre. Si no se puede generar, NO borra nada.
+    respaldar=False omite la copia de la base de datos (que contiene datos personales).
     """
     if not os.path.exists(ruta_db):
         log("[AVISO] No hay base de datos que reiniciar.")
@@ -42,9 +44,12 @@ def reiniciar_campana(
             log("[ERROR] No se pudo generar el reporte final. Reinicio cancelado.")
             return False
 
-    respaldo = f"{os.path.splitext(ruta_db)[0]}_respaldo_{sello}.db"
-    respaldar_db(ruta_db, respaldo)
-    log(f"[RESPALDO] {respaldo}")
+    if respaldar:
+        respaldo = f"{os.path.splitext(ruta_db)[0]}_respaldo_{sello}.db"
+        respaldar_db(ruta_db, respaldo)
+        log(f"[RESPALDO] {respaldo}")
+    else:
+        log("[AVISO] No se guardó copia de la base de datos (opción desactivada).")
 
     vaciar_tablas(ruta_db)
 
