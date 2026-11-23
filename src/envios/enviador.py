@@ -1,20 +1,19 @@
 """Envío de un lote: arma mensajes, respeta cuota, reintenta y registra resultados."""
 
 import os
-import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from procesador.db import conectar
+from procesador.texto import separar_correos
 
 from . import repositorio as repo
 from .cliente import Mensaje
 from .config import ConfigEnvio
-from .errores import Cancelado, ErrorIncierto, ErrorPermanente, ErrorTransitorio
+from .errores import (Cancelado, ErrorIncierto, ErrorPermanente, ErrorTransitorio)
 from .plantilla import Plantilla, renderizar
 
-_CORREO = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 
 
 class LimitadorTasa:
@@ -36,13 +35,12 @@ class LimitadorTasa:
 
 def parsear_correos(texto):
     """'a@x.com; b@y.com' -> ['a@x.com', 'b@y.com']; lanza ErrorPermanente si falla."""
-    partes = [p.strip() for p in re.split(r"[;,]", texto or "") if p.strip()]
-    if not partes:
+    validos, malos = separar_correos(texto)
+    if not validos and not malos:
         raise ErrorPermanente("El destinatario no tiene correo.", "SIN_CORREO")
-    malos = [p for p in partes if not _CORREO.match(p)]
     if malos:
         raise ErrorPermanente(f"Correo inválido: {malos[0]}", "SIN_CORREO")
-    return partes
+    return validos
 
 
 class Enviador:
@@ -62,16 +60,12 @@ class Enviador:
 
         asunto, texto, pagina = renderizar(plantilla, fila, pie_html, pie_texto)
         bytes_inline = sum(len(i[1]) for i in inline)
-        tam_estimado = (
-            (len(datos_pdf) + bytes_inline) * 4 // 3 + len(texto) + len(pagina)
-        )  # base64 + cuerpo
+        tam_estimado = (len(datos_pdf) + bytes_inline) * 4 // 3 + len(texto) + len(pagina)  # base64 + cuerpo
         if tam_estimado > self._cfg.max_bytes_mensaje:
             raise ErrorPermanente(
                 f"El mensaje pesa ~{tam_estimado / 1e6:.1f} MB y excede el límite."
             )
-        return Mensaje(
-            para, asunto, texto, pagina, fila["archivo"], datos_pdf, inline=inline
-        )
+        return Mensaje(para, asunto, texto, pagina, fila["archivo"], datos_pdf, inline=inline)
 
     # -- envío de uno (corre en un hilo del pool) ---------------------------
     def _enviar_uno(self, fila, plantilla, pie_html, pie_texto, inline, detener):
@@ -100,40 +94,21 @@ class Enviador:
 
         pie_html, pie_texto = self._cfg.pie_html(), self._cfg.pie_texto()
         inline = self._cfg.cargar_inline(pie_html)  # el logo se lee UNA vez por lote
-        con = conectar(
-            ruta_db
-        )  # ÚNICO escritor del lote: los hilos del pool no tocan la BD
+        con = conectar(ruta_db)  # ÚNICO escritor del lote: los hilos del pool no tocan la BD
         try:
             with ThreadPoolExecutor(max_workers=self._cfg.concurrencia) as pool:
                 futuros = {
-                    pool.submit(
-                        self._enviar_uno,
-                        f,
-                        plantilla,
-                        pie_html,
-                        pie_texto,
-                        inline,
-                        detener,
-                    ): f
+                    pool.submit(self._enviar_uno, f, plantilla, pie_html, pie_texto, inline, detener): f
                     for f in filas
                 }
                 for fut in as_completed(futuros):
                     fila = futuros[fut]
                     estado, mid, error, correo = self._resolver(fut)
                     repo.registrar_resultado(
-                        con,
-                        fila["envio_id"],
-                        estado,
-                        mid,
-                        error,
-                        correo,
-                        fila["archivo"],
+                        con, fila["envio_id"], estado, mid, error, correo, fila["archivo"]
                     )
                     resumen[estado] += 1
-                    self._log(
-                        f"[ENVÍO] {estado}: {fila['nombre']}"
-                        + (f" ({error})" if error else "")
-                    )
+                    self._log(f"[ENVÍO] {estado}: {fila['nombre']}" + (f" ({error})" if error else ""))
         finally:
             con.close()
         return resumen
