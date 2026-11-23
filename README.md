@@ -75,7 +75,7 @@ Se hace una sola vez, en el portal de Azure.
 4. Copia dos datos:
    - La **cadena de conexión**: _Communication Services → Keys → Connection string_.
    - La **dirección remitente (MailFrom)** del dominio, por ejemplo `DoNotReply@tu-dominio.com`.
-5. Revisa las **cuotas de envío** de tu suscripción (por minuto y por hora) en la documentación de ACS y el portal. Ajusta con ellas `MAX_POR_MINUTO` y `TOPE_ENVIOS` (ver [`.env`](#paso-3-configuración-env)).
+5. Revisa las **cuotas de envío** de tu suscripción (por minuto y por hora) en la documentación de ACS y el portal. Ajusta con ellas `MAX_POR_MINUTO`, `MAX_POR_HORA` y `TOPE_ENVIOS` (ver [`.env`](#paso-3-configuración-env)).
 
 > **Adjuntos en línea (logo):** el logo del pie viaja como imagen adjunta dentro de cada correo. Microsoft marca esta función de ACS como _preview_. Pruébala enviándote un correo antes de la campaña real.
 
@@ -124,23 +124,24 @@ chmod 600 .env              # solo tu usuario puede leerlo
 Copy-Item .env.example .env # Windows
 ```
 
-| Variable                          | Obligatoria                   | Descripción                                                                                                      |
-| --------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `DIR_DATOS`                       | No (por defecto `.`)          | Carpeta donde se guardan base de datos, PDFs, reportes y respaldos. Se crea sola. Debe ser disco local.          |
-| `ACS_CONNECTION_STRING`           | **Sí** (modo real)            | Cadena de conexión de Communication Services.                                                                    |
-| `ACS_REMITENTE`                   | **Sí** (modo real)            | Dirección MailFrom de un dominio verificado.                                                                     |
-| `RUTA_PIE_HTML` / `RUTA_PIE_TXT`  | No                            | Archivos del pie corporativo. Por defecto `pie_pagina.html` y `pie_pagina.txt`. Si faltan, **no se envía nada**. |
-| `RUTA_LOGO`                       | No                            | Logo adjunto en línea en el pie. Por defecto `logo_procuraduria.jpg`.                                            |
-| `TOPE_ENVIOS`                     | No (por defecto `100`)        | Tope de correos por ejecución del botón de envío (editable en pantalla).                                         |
-| `MAX_POR_MINUTO`                  | No (por defecto `30`)         | Ritmo máximo de salida. Ajústalo a tu cuota de ACS.                                                              |
-| `RUTA_TESSERACT` / `RUTA_POPPLER` | Solo si no están en el `PATH` | Rutas a los programas de OCR.                                                                                    |
-| `SQLITE_JOURNAL_MODE`             | No (por defecto `WAL`)        | Solo cambiar a `DELETE` si `DIR_DATOS` está en una unidad de red.                                                |
+| Variable                          | Obligatoria                        | Descripción                                                                                                      |
+| --------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `DIR_DATOS`                       | No (por defecto `.`)               | Carpeta donde se guardan base de datos, PDFs, reportes y respaldos. Se crea sola. Debe ser disco local.          |
+| `ACS_CONNECTION_STRING`           | **Sí** (para enviar)               | Cadena de conexión de Communication Services.                                                                    |
+| `ACS_REMITENTE`                   | **Sí** (para enviar)               | Dirección MailFrom de un dominio verificado.                                                                     |
+| `RUTA_PIE_HTML` / `RUTA_PIE_TXT`  | No                                 | Archivos del pie corporativo. Por defecto `pie_pagina.html` y `pie_pagina.txt`. Si faltan, **no se envía nada**. |
+| `RUTA_LOGO`                       | No                                 | Logo adjunto en línea en el pie. Por defecto `logo_procuraduria.jpg`.                                            |
+| `MAX_POR_MINUTO`                  | No (por defecto `30`)              | Ritmo máximo de salida, en correos por minuto. Ajústalo a tu cuota de ACS.                                       |
+| `MAX_POR_HORA`                    | No (por defecto `0` = sin control) | Cuota por hora de ACS, en ventana móvil de 60 minutos.                                                           |
+| `TOPE_ENVIOS`                     | No (por defecto `100`)             | Tope de correos por ejecución del botón de envío (editable en pantalla).                                         |
+| `RUTA_TESSERACT` / `RUTA_POPPLER` | Solo si no están en el `PATH`      | Rutas a los programas de OCR.                                                                                    |
+| `SQLITE_JOURNAL_MODE`             | No (por defecto `WAL`)             | Solo cambiar a `DELETE` si `DIR_DATOS` está en una unidad de red.                                                |
 
 Notas:
 
 - Si una variable también está definida en el sistema operativo, **esa tiene prioridad** sobre el `.env`.
 - En Windows escribe las rutas con `/` (`C:/poppler/Library/bin`).
-- En **modo prueba** no se necesitan las variables de ACS.
+- Sin las variables de ACS la app abre y procesa PDFs con normalidad, pero al pulsar el envío avisa de que faltan.
 - El `.env` contiene la clave de Azure: no lo subas a git ni lo compartas. Ya está incluido en el `.gitignore`.
 
 ## Paso 4. Ejecutar
@@ -192,21 +193,31 @@ Alternativas: Azure Bastion, una VPN, o restringir el puerto 8501 en el grupo de
 
 ## Uso de la aplicación
 
-El menú lateral tiene tres secciones. Arriba verás el interruptor **Modo prueba**, activado por defecto: en ese modo la app **no envía correos reales**.
+El menú lateral tiene tres secciones. **Nada se envía hasta que pulses el botón «Iniciar envío masivo»**: procesar PDFs o cargar Excel nunca manda correos.
 
 ### 1. Procesamiento de archivos
 
 **Carga de Excel maestros.** Sube uno o varios `.xlsx` y elige las pestañas. La fila de encabezados puede estar en cualquiera de las primeras 30 filas. Los encabezados reconocidos (sin importar mayúsculas, tildes ni espacios):
 
-| Campo   | Encabezados aceptados          | Obligatorio                             |
-| ------- | ------------------------------ | --------------------------------------- |
-| ID      | `ID`                           | **Sí**, único por pestaña               |
-| Nombre  | `Nombre`, `Nombre completo`    | **Sí**                                  |
-| Correo  | `Correo`, `Correo electrónico` | Para enviar (sin correo → `SIN_CORREO`) |
-| Cargo   | `Cargo`                        | No                                      |
-| Entidad | `Entidad`                      | No                                      |
+| Campo   | Encabezados aceptados          | Obligatorio                                                        |
+| ------- | ------------------------------ | ------------------------------------------------------------------ |
+| ID      | `ID`                           | **Sí**, único por pestaña. Es el número de radicado (`{radicado}`) |
+| Nombre  | `Nombre`, `Nombre completo`    | **Sí**                                                             |
+| Correo  | `Correo`, `Correo electrónico` | Para enviar (sin correo → `SIN_CORREO`)                            |
+| Cargo   | `Cargo`                        | No                                                                 |
+| Entidad | `Entidad`                      | No                                                                 |
 
 Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si hay `Nombre` y `Nombre completo`, se usa `Nombre completo`.
+
+**Avisos al cargar.** Al terminar la carga, la app avisa cuántas personas del Excel no tienen un correo válido (y las lista). Si **ninguna** fila de una pestaña tiene correo válido, avisa que probablemente el encabezado no se reconoció (debe ser `Correo` o `Correo electrónico`). Conviene corregirlo **antes** de procesar los PDFs.
+
+**Actualizar correos de personas ya cargadas.** Si descubres correos mal escritos o faltantes después de cargar, no hace falta reiniciar la campaña. En la sección _Actualizar correos_, sube el Excel corregido y pulsa **Revisar cambios**: la app muestra una vista previa (correo actual → nuevo, estado del envío y qué pasará) sin escribir nada. Al pulsar **Aplicar actualización**:
+
+- Solo cambia el **correo**. No agrega personas, no cambia nombres, no borra nada, y una celda de correo vacía en el Excel **no** borra el correo existente.
+- La persona se reconoce por su **nombre** (no importa cómo se llame el archivo), y su **ID** debe coincidir con el de la base; si no coincide, se ignora y se avisa, para no asignar un correo a otra persona.
+- Si su envío estaba `SIN_CORREO` o `FALLIDO`, vuelve a la cola y saldrá en el próximo envío.
+- Si **ya se le envió** (`ENVIADO`), solo se actualiza el dato: **no se reenvía** automáticamente. En la tabla de envíos queda el registro de a qué dirección salió. Los `INCIERTO` tampoco se tocan.
+- No se puede aplicar mientras hay un envío en curso.
 
 **Procesar lotes PDF.** Sube el PDF escaneado y pulsa **Iniciar OCR y División**. El proceso corre en segundo plano con barra de progreso y registro. Cada página se asigna a un destinatario y se guarda como un PDF con su nombre, dentro de `DIR_DATOS/pdfs_divididos`. Si el proceso se interrumpe, al volver a procesar el **mismo PDF** continúa donde quedó.
 
@@ -215,25 +226,38 @@ Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si hay `N
 1. Escribe el **asunto** y el **cuerpo**. Puedes usar los campos `{nombre}`, `{cargo}`, `{entidad}` y `{radicado}` (el radicado es el **ID** del Excel; `{id}` es equivalente). La pantalla avisa si escribes un campo que no existe.
 2. Revisa la **vista previa**: usa datos reales del primer destinatario y es exactamente lo que se enviará. El pie de página corporativo es fijo.
 3. Define el **tope de envíos** de esta ejecución.
-4. Pulsa **Iniciar envío masivo**. Con el modo prueba apagado, la app pide antes una confirmación explícita.
+4. Pulsa **Iniciar envío masivo**. Es la única acción que envía correos reales.
 
-**Cómo funciona el tope.** Cada vez que pulsas el botón se envían, como máximo, tantos correos como indique el tope; el resto queda **pendiente** y sale en la siguiente ejecución. Para repartir una campaña grande, ejecuta el envío una vez por día (o cada cierto tiempo) con el tope que tu dominio y tu cuota soporten. Las cartas sin correo no gastan tope. Además, `MAX_POR_MINUTO` espacia los correos dentro de cada ejecución.
+**Cómo se limita el envío.** Hay tres controles, que actúan a la vez:
+
+| Control                | Qué hace                                                                                                                                                                                                           | Se configura con                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| **Ritmo por minuto**   | Espacia los correos dentro de una ejecución (con 5 por minuto sale uno cada 12 segundos).                                                                                                                          | `MAX_POR_MINUTO`                     |
+| **Cuota por hora**     | Ventana móvil de 60 minutos: cuenta los correos `ENVIADO` de la última hora y **nunca deja pasar de la cuota, aunque pulses el botón varias veces**. Si se agota, la pantalla indica a qué hora se libera un cupo. | `MAX_POR_HORA`                       |
+| **Tope por ejecución** | Máximo de correos que salen cada vez que pulsas el botón.                                                                                                                                                          | `TOPE_ENVIOS` o el campo en pantalla |
+
+Se aplica siempre el más restrictivo. Lo que no alcance a salir queda **pendiente** y sale en la siguiente ejecución, así que una campaña grande se reparte pulsando el botón de nuevo cuando haya cupo. Las cartas sin correo no gastan cupo. Como `ENVIADO` solo cuenta los correos que ACS aceptó, un envío fallido no se descuenta de la cuota por hora de la app aunque ACS pudiera contarlo: deja un pequeño margen.
+
+Ejemplo con la cuota actual (5 por minuto, 10 por hora): `MAX_POR_MINUTO=5`, `MAX_POR_HORA=10`. Un clic envía hasta 10 correos en unos 2 minutos; el siguiente clic queda bloqueado hasta que pase la hora.
 
 **Solo se envían las cartas con coincidencia segura (`OK`).** Las ambiguas, duplicadas o sin coincidencia nunca salen solas: se revisan a mano.
 
-Para evitar caer en spam: usa un dominio propio verificado (SPF/DKIM), aumenta el volumen de forma gradual, mantén topes moderados, y procura adjuntos y logo livianos.
+Para evitar caer en spam: usa un dominio propio verificado (SPF/DKIM), aumenta el volumen de forma gradual y procura adjuntos y logo livianos.
 
 ### 3. Monitoreo y reportes
 
-- Indicadores del OCR y auditoría de la lista de destinatarios.
+- Indicadores del OCR y una **tabla de seguimiento por persona**: sus datos, el estado de la carta, el estado del envío, la fecha, a qué dirección salió y el error si lo hubo. Se puede filtrar por carta y por envío, y el botón **Descargar esta tabla (Excel)** descarga exactamente lo que estás viendo.
+- Un desplegable con las **páginas por revisar**: no se asignaron a nadie con certeza, por eso no aparecen en la tabla por persona.
 - Estado de los envíos en vivo, con detalle del error de cada uno.
 - **Reintentar FALLIDOS** y **Reintentar INCIERTOS** (este último puede duplicar un correo; ver [Estados](#estados)).
-- **Excel de control**: resumen, destinatarios (con su estado de envío), páginas y una hoja _Por revisar_ para el seguimiento manual.
+- **Excel de control**, con formato (encabezado amarillo institucional, estados en colores, filtros, listo para imprimir en horizontal) y tres hojas: _Resumen_ (indicadores clave), _Seguimiento_ (la misma tabla por persona) y _Por revisar_ (páginas no asignadas, con columnas para anotar a mano «Resuelto» y «Observación»).
 
 ### Menú lateral
 
 - **Verificar Dependencias**: comprueba Tesseract (con español) y Poppler.
-- **Reiniciar Campaña**: genera un reporte final, respalda la base de datos y **borra todo** (destinatarios, páginas, envíos y PDFs divididos). Se bloquea mientras haya un proceso en marcha.
+- **Reiniciar Campaña**: genera siempre un **reporte final** (el Excel de control, que sirve de constancia), **borra todo** (destinatarios, páginas, envíos y PDFs divididos) y, si la casilla _«Guardar copia de la base de datos al reiniciar»_ está marcada, guarda antes una copia de la base. Se bloquea mientras haya un proceso en marcha.
+  - **Cuidado:** reiniciar borra también el registro de quién ya recibió su carta. No lo uses a mitad de una campaña con correos ya enviados.
+  - El programa no vuelve a leer ni el reporte final ni la copia de la base: son solo para consulta y auditoría de las personas.
 
 ---
 
@@ -272,10 +296,13 @@ python -m pytest src/tests -q
 
 Todas deben pasar. No requieren Azure, Tesseract ni internet: usan un cliente de correo simulado.
 
-Prueba manual recomendada antes de la campaña:
+Prueba manual recomendada antes de la campaña (envía solo a tu propio correo):
 
-1. **Modo prueba:** carga un Excel pequeño y un PDF de 3–5 cartas, procesa y envía. Revisa el Monitoreo.
-2. **Modo real, solo contigo:** un Excel donde todos los correos sean tuyos. Apaga el modo prueba, envía y revisa tu bandeja en Outlook de escritorio y en el celular: PDF correcto, logo del pie visible, campos reemplazados, y que no caiga en spam.
+1. Prepara un Excel con 1–3 personas cuyo correo sea **tuyo** (el de prueba que te asignaron), y un PDF con sus cartas.
+2. Carga el Excel, procesa el PDF y revisa el Monitoreo.
+3. En _Envío Masivo_, revisa la vista previa y pulsa **Iniciar envío masivo**.
+4. Revisa tu bandeja en Outlook de escritorio y en el celular: PDF correcto, logo del pie visible, campos reemplazados y que no caiga en spam.
+5. Usa **Reiniciar Campaña** para limpiar antes de cargar los datos reales.
 
 ---
 
@@ -283,7 +310,7 @@ Prueba manual recomendada antes de la campaña:
 
 - **Secretos:** la cadena de conexión de ACS vive solo en el `.env` (con `chmod 600`) o en variables de entorno del sistema. Nunca en el código ni en git. Si se filtra, regenera la clave en el portal de Azure.
 - **Acceso:** sin login propio. Protege el acceso a la VM y a la app (túnel SSH, Bastion, VPN o NSG).
-- **Datos personales:** `DIR_DATOS` contiene nombres, correos y cartas. Restringe el acceso a esa carpeta, haz respaldos de la VM y define cuánto tiempo conservas los datos. _Reiniciar Campaña_ elimina los PDFs divididos, pero conserva un respaldo de la base de datos (`proyecto_respaldo_*.db`) en `DIR_DATOS`: bórralo cuando ya no lo necesites.
+- **Datos personales:** `DIR_DATOS` contiene nombres, correos y cartas. Restringe el acceso a esa carpeta, haz respaldos de la VM y define cuánto tiempo conservas los datos. _Reiniciar Campaña_ elimina los PDFs divididos y, si dejas marcada la casilla de copia, conserva un respaldo de la base de datos (`proyecto_respaldo_*.db`) en `DIR_DATOS`: desmárcala si tu entidad no lo necesita, o bórralo cuando ya no haga falta. El reporte final (`reportes/reporte_control_FINAL_*.xlsx`) también contiene datos personales.
 - **Una sola instancia:** el control de envíos vive en la memoria del proceso. No ejecutes dos copias de la app sobre los mismos datos.
 - **Reinicios:** si el proceso se interrumpe durante un envío, lo que estaba en vuelo queda `INCIERTO`; el resto sigue `PENDIENTE` y se retoma al pulsar de nuevo el botón.
 
