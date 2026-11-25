@@ -10,6 +10,7 @@ from openpyxl.utils import get_column_letter
 
 from .config import CARPETA_REPORTES, RUTA_DB
 from .db import conectar, leer_meta
+from .texto import separar_correos
 from .verificacion import mostrar_verificacion, verificar_completitud
 
 AMARILLO = "FFE605"  # color institucional (el mismo del banner de la app)
@@ -32,6 +33,9 @@ _ESTADO_ENVIO = {
     "SIN_CORREO": "Sin correo", "FALLIDO": "Falló el envío", "INCIERTO": "Envío incierto",
     "ENVIANDO": "Enviando", "PENDIENTE": "Lista para enviar",
 }
+# Estados de una fila cuyo correo SÍ salió hacia ACS
+_ESTADOS_ENVIADO = {"Enviado (sin confirmar)", "Entregado", "Rebotado", "No entregado",
+                    "Suprimido", "Spam", "Cuarentena"}
 ESTADOS_PROBLEMA_ENTREGA = ("Rebotado", "No entregado", "Suprimido", "Spam", "Cuarentena")
 
 _VERDE, _AMBAR, _ROJO = ("C6EFCE", "006100"), ("FFEB9C", "9C5700"), ("FFC7CE", "9C0006")
@@ -51,7 +55,7 @@ _SQL_BASE = """
 SELECT d.id AS x_did, d.id_excel AS "ID", d.nombre AS "Nombre", d.cargo AS "Cargo",
        d.entidad AS "Entidad", d.correo AS "Correo",
        p.estado AS x_carta, e.estado AS x_envio, e.message_id AS x_mid, e.error AS x_error,
-       e.enviado_en AS "Enviado el", e.correo AS "Enviado a"
+       e.enviado_en AS x_enviado_el, e.correo AS x_enviado_a
 FROM destinatarios d
 LEFT JOIN paginas p ON p.destinatario_id = d.id AND p.archivo = d.archivo
 LEFT JOIN envios e ON e.destinatario_id = d.id
@@ -106,15 +110,13 @@ def _texto_entrega(detalle, smtp, permanente):
     return texto
 
 
-def _peor_entrega_por_mensaje(entregas):
-    """{message_id: (etiqueta, gravedad, texto)} con el peor resultado entre sus destinatarios."""
-    peor = {}
-    for f in entregas.itertuples(index=False):
-        etiqueta, gravedad = _etiqueta_entrega(f.estado)
-        actual = peor.get(f.mid)
-        if actual is None or gravedad > actual[1]:
-            peor[f.mid] = (etiqueta, gravedad, _texto_entrega(f.detalle, f.smtp, f.rebote_permanente))
-    return peor
+def _entregas_por_correo(entregas):
+    """{(message_id, correo): (etiqueta, gravedad, texto)}: lo último que informó ACS de CADA correo."""
+    return {
+        (f.mid, (f.destinatario or "").strip().lower()):
+            (*_etiqueta_entrega(f.estado), _texto_entrega(f.detalle, f.smtp, f.rebote_permanente))
+        for f in entregas.itertuples(index=False)
+    }
 
 
 def _estado_final(carta, envio, entrega):
@@ -125,26 +127,76 @@ def _estado_final(carta, envio, entrega):
     return {"OK": "Lista para enviar", "REVISAR": "Carta por revisar"}.get(carta, "Sin carta")
 
 
-def consultar_seguimiento(ruta_db=RUTA_DB):
+COLUMNAS_SEGUIMIENTO = ["ID", "Nombre", "Cargo", "Entidad", "Correo", "Estado final",
+                        "Enviado el", "Observación"]
+
+
+def _txt(valor):
+    """pandas convierte los NULL en NaN: aquí vuelven a ser texto vacío."""
+    return valor if isinstance(valor, str) else ""
+
+
+def _filas_seguimiento(ruta_db):
     """
-    Una fila por persona con UNA sola columna de estado ("Estado final") que cubre todo el
-    recorrido: sin carta → lista para enviar → enviado → entregado / rebotado / etc.
+    Una fila por CORREO: una persona con dos direcciones ocupa dos filas, cada una con su
+    propio resultado de entrega. Quien aún no se envía conserva una sola fila.
+    La columna interna "_persona" identifica a la persona (no se muestra en pantalla).
     """
     base = _consultar(_SQL_BASE, ruta_db)
-    peor = _peor_entrega_por_mensaje(_consultar(_SQL_ENTREGAS, ruta_db))
+    por_correo = _entregas_por_correo(_consultar(_SQL_ENTREGAS, ruta_db))
 
-    estados, observaciones = [], []
+    filas = []
     for f in base.itertuples(index=False):
-        entrega = peor.get((f.x_mid or "").lower()) if f.x_envio == "ENVIADO" else None
-        estados.append(_estado_final(f.x_carta, f.x_envio, entrega))
-        observaciones.append((entrega[2] if entrega and entrega[2] else f.x_error) or "")
+        comunes = {"_persona": f.x_did, "ID": f.ID, "Nombre": f.Nombre, "Cargo": f.Cargo,
+                   "Entidad": f.Entidad, "Enviado el": _txt(f.x_enviado_el).replace("T", " ")}
+        if f.x_envio == "ENVIADO":
+            direcciones = (separar_correos(_txt(f.x_enviado_a))[0]
+                           or [_txt(f.x_enviado_a) or _txt(f.Correo)])
+            for direccion in direcciones:
+                entrega = por_correo.get((_txt(f.x_mid).lower(), direccion.lower()))
+                filas.append({**comunes, "Correo": direccion,
+                              "Estado final": entrega[0] if entrega else "Enviado (sin confirmar)",
+                              "Observación": entrega[2] if entrega else ""})
+        else:
+            filas.append({**comunes, "Correo": f.Correo,
+                          "Estado final": _estado_final(f.x_carta, f.x_envio, None),
+                          "Observación": _txt(f.x_error)})
+    return pd.DataFrame(filas, columns=["_persona"] + COLUMNAS_SEGUIMIENTO).fillna("")
 
-    base["Estado final"] = estados
-    base["Observación"] = observaciones
-    base["Enviado el"] = base["Enviado el"].str.replace("T", " ", regex=False)
-    columnas = ["ID", "Nombre", "Cargo", "Entidad", "Correo", "Estado final",
-                "Enviado el", "Enviado a", "Observación"]
-    return base[columnas].fillna("")
+
+def consultar_seguimiento(ruta_db=RUTA_DB):
+    """
+    Una fila por correo, con UNA sola columna de estado ("Estado final") que cubre todo el
+    recorrido: sin carta → lista para enviar → enviado → entregado / rebotado / etc.
+    """
+    return _filas_seguimiento(ruta_db)[COLUMNAS_SEGUIMIENTO]
+
+
+def consultar_indicadores(ruta_db=RUTA_DB):
+    """
+    Cifras para los KPIs, separando PERSONAS de CORREOS (una persona puede tener varios).
+    - personas_alcanzadas: al menos uno de sus correos fue entregado.
+    - personas_sin_alcanzar: se les envió, pero ninguno de sus correos llegó ni está por confirmar.
+    """
+    df = _filas_seguimiento(ruta_db)
+    enviados = df[df["Estado final"].isin(_ESTADOS_ENVIADO)]
+    por_persona = enviados.groupby("_persona")["Estado final"].agg(set)
+
+    def cuenta(*estados):
+        return int(df["Estado final"].isin(estados).sum())
+
+    return {
+        "personas": int(df["_persona"].nunique()),
+        "personas_alcanzadas": int(sum("Entregado" in e for e in por_persona)),
+        "personas_sin_alcanzar": int(sum(not (e & {"Entregado", "Enviado (sin confirmar)"})
+                                         for e in por_persona)),
+        "personas_sin_enviar": int(df["_persona"].nunique() - len(por_persona)),
+        "correos_enviados": int(len(enviados)),
+        "entregados": cuenta("Entregado"),
+        "sin_confirmar": cuenta("Enviado (sin confirmar)"),
+        "rebotados": cuenta("Rebotado", "Suprimido", "No entregado"),
+        "spam": cuenta("Spam", "Cuarentena"),
+    }
 
 
 def consultar_detalle_entregas(ruta_db=RUTA_DB):
@@ -224,7 +276,7 @@ def excel_a_bytes(hojas):
 # ----------------------------------------------------------------------
 # Excel de control
 # ----------------------------------------------------------------------
-def _construir_resumen(v, seguimiento, por_revisar, ultima_sync):
+def _construir_resumen(v, seguimiento, por_revisar, ultima_sync, ind):
     n = seguimiento["Estado final"].value_counts()
 
     def cuenta(*estados):
@@ -235,11 +287,18 @@ def _construir_resumen(v, seguimiento, por_revisar, ultima_sync):
             ("Generado el", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
             ("Última sincronización con ACS", ultima_sync or "Nunca"),
             ("Estado del proceso", v["estado"]),
-            ("Destinatarios en la lista", v["total_lista"]),
-            ("Entregados", cuenta("Entregado")),
-            ("Enviados, sin confirmar la entrega", cuenta("Enviado (sin confirmar)")),
-            ("Rebotados, suprimidos o no entregados", cuenta("Rebotado", "Suprimido", "No entregado")),
-            ("Spam o cuarentena", cuenta("Spam", "Cuarentena")),
+            ("— PERSONAS —", ""),
+            ("Destinatarios en la lista", ind["personas"]),
+            ("Personas alcanzadas (al menos un correo entregado)", ind["personas_alcanzadas"]),
+            ("Personas sin alcanzar (ningún correo llegó)", ind["personas_sin_alcanzar"]),
+            ("Personas aún sin enviar", ind["personas_sin_enviar"]),
+            ("— CORREOS (una persona puede tener varios) —", ""),
+            ("Correos enviados", ind["correos_enviados"]),
+            ("Entregados", ind["entregados"]),
+            ("Enviados, sin confirmar la entrega", ind["sin_confirmar"]),
+            ("Rebotados, suprimidos o no entregados", ind["rebotados"]),
+            ("Spam o cuarentena", ind["spam"]),
+            ("— PENDIENTES —", ""),
             ("Pendientes de envío", cuenta("Lista para enviar", "Enviando")),
             ("Con problema de envío (sin correo, fallido o incierto)",
              cuenta("Sin correo", "Falló el envío", "Envío incierto")),
@@ -274,7 +333,8 @@ def generar_reporte_control(
     ruta = os.path.join(carpeta_reportes, nombre)
     try:
         _escribir_excel(ruta, {
-            "Resumen": _construir_resumen(v, seguimiento, por_revisar, ultima_sync),
+            "Resumen": _construir_resumen(v, seguimiento, por_revisar, ultima_sync,
+                                           consultar_indicadores(ruta_db)),
             "Seguimiento": seguimiento,
             "Por revisar": para_anotar,
         })
