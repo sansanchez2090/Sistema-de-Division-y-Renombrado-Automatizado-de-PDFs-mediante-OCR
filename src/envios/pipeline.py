@@ -36,6 +36,19 @@ class PipelineEnvio:
     def log(self, mensaje):
         self._logs.append(mensaje)
 
+    def limpiar(self):
+        """
+        Deja la pantalla de actividad en blanco (registro, progreso y resumen) para una
+        campaña nueva. No hace nada si hay un proceso o envío en marcha.
+        """
+        if self.activo:
+            return False
+        self._logs.clear()
+        self._progreso = (0, 0)
+        self._resumen = None
+        self._fases = {"proceso": "INACTIVO", "envio": "INACTIVO"}
+        return True
+
     def _set_progreso(self, actual, total):
         self._progreso = (actual, total)
 
