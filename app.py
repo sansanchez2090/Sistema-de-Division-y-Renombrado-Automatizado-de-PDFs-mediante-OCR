@@ -23,10 +23,12 @@ from src.envios import (ClienteACS, ClienteAzureMonitor, ConfigEnvio, PipelineEn
                     ultimo_error_sincronizacion)
 from src.envios import repositorio as repo
 from src.envios.plantilla import renderizar
-from src.procesador.config import CARPETA_ENTRADA  # los PDFs subidos deben persistir mientras corre el hilo
+from src.procesador.config import CARPETA_ENTRADA, CARPETA_ENTRADA_EXCEL  # los PDFs subidos deben persistir mientras corre el hilo
 from src.procesador.reporte import ESTADOS_PROBLEMA_ENTREGA
 from src.procesador import (aplicar_actualizacion_correos, cargar_excel, conectar,
-                        consultar_detalle_entregas, consultar_por_revisar, consultar_seguimiento,
+                        consultar_detalle_entregas, consultar_indicadores, consultar_por_revisar,
+                        consultar_seguimiento, planificar_reenvio_rebotados,
+                        aplicar_reenvio_rebotados,
                         excel_a_bytes,
                         generar_reporte_control, listar_hojas, listar_lotes, nombre_zip,
                         paginas_por_estado,
@@ -150,6 +152,64 @@ def metricas_envio(e):
     return enviados, problemas, total
 
 
+def guardar_excel_subido(archivo, prefijo=""):
+    """Guarda el Excel subido en DIR_DATOS/entrada_excel (se conserva) y devuelve su ruta."""
+    os.makedirs(CARPETA_ENTRADA_EXCEL, exist_ok=True)
+    ruta = os.path.join(CARPETA_ENTRADA_EXCEL, prefijo + os.path.basename(archivo.name))
+    with open(ruta, "wb") as f:
+        f.write(archivo.getbuffer())
+    return ruta
+
+
+@st.dialog("¿Reiniciar la campaña?")
+def dialogo_reinicio(guardar_copia):
+    """Confirmación del reinicio. Tras confirmar, ofrece el reporte FINAL para descargar."""
+    resultado = st.session_state.get("reinicio_resultado")
+    if resultado:  # ya se reinició: no queda ningún botón que repita la acción
+        st.success("Campaña reiniciada.")
+        if resultado["reporte_bytes"]:
+            st.markdown("**Descarga el reporte final antes de cerrar esta ventana.** "
+                        f"También queda guardado en `{resultado['reporte_ruta']}`.")
+            st.download_button("📥 Descargar reporte final", data=resultado["reporte_bytes"],
+                               file_name=os.path.basename(resultado["reporte_ruta"]),
+                               mime=MIME_XLSX, type="primary", width="stretch")
+        if st.button("Cerrar", width="stretch"):
+            st.session_state.pop("reinicio_resultado", None)
+            st.rerun()
+        return
+
+    v = verificar_completitud()
+    st.warning("Esta acción **borra todo**: destinatarios, páginas, envíos y estados de entrega, "
+               "más los PDFs divididos y los archivos subidos (PDF y Excel). No se puede deshacer.")
+    st.markdown(f"- Destinatarios en la lista: **{v['total_lista']}**\n"
+                f"- Reporte final: **se genera siempre** antes de borrar (si falla, no se borra nada)\n"
+                f"- Copia de la base de datos: **{'sí' if guardar_copia else 'no'}**")
+    c1, c2 = st.columns(2)
+    if c2.button("Cancelar", width="stretch"):
+        st.rerun()
+    if c1.button("Sí, reiniciar", type="primary", width="stretch"):
+        cliente_monitor, _ = obtener_monitor()
+        if cliente_monitor is not None:  # que el reporte final incluya los últimos rebotes
+            sincronizar_entregas(cliente_monitor)
+        info, avisos = {}, []
+        if reiniciar_campana(respaldar=guardar_copia, info=info, log=avisos.append):
+            ruta = info.get("reporte")
+            datos = None
+            if ruta and os.path.exists(ruta):
+                with open(ruta, "rb") as f:
+                    datos = f.read()
+            st.session_state.reinicio_resultado = {"reporte_bytes": datos, "reporte_ruta": ruta}
+            st.session_state.metricas_carga = _DEFAULTS["metricas_carga"].copy()
+            st.session_state.avisos_carga = {"sin_correo": [], "hojas_sin_correo": [], "conflictos": []}
+            st.session_state.plan_correos = None
+            st.session_state.pop("zip_lote", None)
+            pipe.limpiar()  # registro de actividad, progreso y resumen de la campaña anterior
+            st.rerun(scope="fragment")
+        else:
+            for a in avisos:
+                st.error(a)
+
+
 # --- NAVEGACIÓN LATERAL ---
 with st.sidebar:
     logo_path = "logo_procuraduria.jpg"
@@ -163,27 +223,24 @@ with st.sidebar:
                                    "Monitoreo y Reportes"])
     st.divider()
 
-    if st.button("🔍 Verificar Dependencias", width="stretch"):
-        with st.spinner("Comprobando Tesseract y Poppler..."):
-            problemas = verificar_dependencias()
-            if problemas:
-                for p in problemas:
-                    st.error(p)
-            else:
-                st.success("¡Tesseract y Poppler operativos!")
-
     guardar_copia = st.checkbox(
         "Guardar copia de la base de datos al reiniciar", value=False,
         help="El reporte final se genera siempre. La copia contiene datos personales: "
-             "Marcar si se requiere.")
+             "Marcar solo si se requiere.")
     if st.button("🔄 Reiniciar Campaña", type="secondary", width="stretch",
                  disabled=pipe.activo, help="Se bloquea mientras hay un proceso en marcha."):
-        if reiniciar_campana(respaldar=guardar_copia, log=st.warning):
-            st.success("Campaña reiniciada.")
-            st.session_state.metricas_carga = _DEFAULTS["metricas_carga"].copy()
-            st.session_state.avisos_carga = {"sin_correo": [], "hojas_sin_correo": [], "conflictos": []}
-            st.session_state.plan_correos = None
-            st.rerun()
+        st.session_state.pop("reinicio_resultado", None)
+        dialogo_reinicio(guardar_copia)
+
+    if st.button("🔍 Verificar Dependencias", width="stretch"):
+            with st.spinner("Comprobando Tesseract y Poppler..."):
+                problemas = verificar_dependencias()
+                if problemas:
+                    for p in problemas:
+                        st.error(p)
+                else:
+                    st.success("¡Tesseract y Poppler operativos!")
+    
 
 # ==========================================
 # SECCIÓN 1: PROCESAMIENTO DE ARCHIVOS
@@ -194,16 +251,20 @@ if menu == "Procesamiento de archivos":
 
     with sub_tab1:
         st.subheader("Importación de Bases de Datos de Destinatarios")
+        
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Total en Lista de Destinatarios", verificar_completitud()["total_lista"])
+        m2.metric("Registros Nuevos Agregados", st.session_state.metricas_carga["nuevos"])
+        m3.metric("Registros que ya Existían", st.session_state.metricas_carga["ya_existian"])
+
         excel_files = st.file_uploader("Sube uno o varios archivos Excel maestro (.xlsx)",
                                        type=["xlsx", "xls"], accept_multiple_files=True)
         if excel_files:
             hojas_por_archivo = {}
             for excel_file in excel_files:
-                temp_excel = f"temp_{excel_file.name}"
-                with open(temp_excel, "wb") as f:
-                    f.write(excel_file.getbuffer())
+                ruta_excel = guardar_excel_subido(excel_file)
                 try:
-                    hojas_por_archivo[excel_file.name] = listar_hojas(temp_excel)
+                    hojas_por_archivo[excel_file.name] = listar_hojas(ruta_excel)
                 except Exception as e:
                     st.error(f"Error leyendo pestañas de {excel_file.name}: {e}")
 
@@ -221,13 +282,13 @@ if menu == "Procesamiento de archivos":
                 with st.spinner("Importando bases de datos..."):
                     for excel_file in excel_files:
                         nombre_archivo = excel_file.name
-                        temp_excel = f"temp_{nombre_archivo}"
+                        ruta_excel = os.path.join(CARPETA_ENTRADA_EXCEL, os.path.basename(nombre_archivo))
                         hojas_a_cargar = hojas_sel.get(nombre_archivo, [])
                         if not hojas_a_cargar:
                             st.warning(f"Se omitió '{nombre_archivo}' por falta de selección de pestañas.")
                             continue
                         try:
-                            res = cargar_excel(temp_excel, hojas_a_cargar, log=lambda m: None)
+                            res = cargar_excel(ruta_excel, hojas_a_cargar, log=lambda m: None)
                             total_nuevos += res["nuevos"]
                             total_existian += res["ya_existian"]
                             sin_correo += res["sin_correo"]
@@ -235,24 +296,14 @@ if menu == "Procesamiento de archivos":
                             hojas_sin_correo += [f"'{h}' de '{nombre_archivo}'" for h in res["hojas_sin_correo"]]
                             for h in res["hojas_con_error"]:
                                 st.warning(f"Pestaña '{h}' de '{nombre_archivo}' NO se cargó (revisa ID/Nombre).")
-                        finally:
-                            if os.path.exists(temp_excel):
-                                try:
-                                    os.remove(temp_excel)
-                                except PermissionError:
-                                    pass
+                        except Exception as e:
+                            st.error(f"No se pudo importar '{nombre_archivo}': {e}")
                 st.session_state.metricas_carga = {
                     "nuevos": total_nuevos, "ya_existian": total_existian,
                     "total_db": verificar_completitud()["total_lista"]}
                 st.session_state.avisos_carga = {"sin_correo": sin_correo,
                                                  "hojas_sin_correo": hojas_sin_correo,
                                                  "conflictos": conflictos}
-
-        st.markdown("### Resumen de Carga Actual")
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Total en Lista de Destinatarios", verificar_completitud()["total_lista"])
-        m2.metric("Registros Nuevos Agregados", st.session_state.metricas_carga["nuevos"])
-        m3.metric("Registros que ya Existían", st.session_state.metricas_carga["ya_existian"])
 
         av = st.session_state.avisos_carga
         for h in av["hojas_sin_correo"]:
@@ -281,9 +332,7 @@ if menu == "Procesamiento de archivos":
             f_cor = st.file_uploader("Excel con los correos corregidos", type=["xlsx", "xls"],
                                      key="excel_correos")
             if f_cor:
-                temp_cor = f"temp_correos_{f_cor.name}"
-                with open(temp_cor, "wb") as f:
-                    f.write(f_cor.getbuffer())
+                temp_cor = guardar_excel_subido(f_cor, prefijo="correos_")
                 try:
                     hojas_cor = listar_hojas(temp_cor)
                     sel_cor = st.multiselect("Pestañas a revisar:", hojas_cor, default=hojas_cor,
@@ -292,12 +341,6 @@ if menu == "Procesamiento de archivos":
                         st.session_state.plan_correos = planificar_actualizacion_correos(temp_cor, sel_cor)
                 except Exception as e:
                     st.error(f"No se pudo leer el Excel: {e}")
-                finally:
-                    if os.path.exists(temp_cor):
-                        try:
-                            os.remove(temp_cor)
-                        except PermissionError:
-                            pass
 
             plan = st.session_state.plan_correos
             if plan:
@@ -579,7 +622,7 @@ elif menu == "Monitoreo y Reportes":
         if r1.button("🔁 Reintentar FALLIDOS", disabled=pipe.activo):
             con = conectar()
             n = reencolar(con, ("FALLIDO",)); con.close()
-            st.success(f"{n} envío(s) devueltos a la cola. Pulsa «Enviar las cartas ya procesadas».")
+            st.success(f"{n} envío(s) devueltos a la cola. Ve a «Envío Masivo de Correos» y pulsa «Iniciar envío masivo».")
         if r2.button("⚠️ Reintentar INCIERTOS (puede duplicar)", disabled=pipe.activo):
             con = conectar()
             n = reencolar(con, ("INCIERTO",)); con.close()
@@ -614,14 +657,28 @@ elif menu == "Monitoreo y Reportes":
             st.success(f"Sincronizado: {resultado_sync['nuevos']} informe(s) nuevo(s), "
                        f"{resultado_sync['actualizados']} actualizado(s).")
 
-        n = consultar_seguimiento()["Estado final"].value_counts()
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Entregados", int(n.get("Entregado", 0)))
-        m2.metric("Enviados, sin confirmar", int(n.get("Enviado (sin confirmar)", 0)),
+        ind = consultar_indicadores()
+        st.markdown("**Personas**")
+        p1, p2, p3, p4 = st.columns(4)
+        p1.metric("Destinatarios en la lista", ind["personas"])
+        p2.metric("Personas alcanzadas", ind["personas_alcanzadas"],
+                  help="Al menos uno de sus correos fue entregado. Es la cifra que da certeza de que "
+                       "la carta llegó a la persona.")
+        p3.metric("Personas sin alcanzar", ind["personas_sin_alcanzar"],
+                  help="Se les envió, pero ninguno de sus correos llegó (rebotaron, se suprimieron o "
+                       "cayeron en spam).")
+        p4.metric("Personas sin enviar", ind["personas_sin_enviar"],
+                  help="Aún sin envío: sin carta, sin correo, fallidas o en cola.")
+        st.markdown("---")
+        st.markdown("**Correos** (una persona puede tener más de uno)")
+        m0, m1, m2, m3, m4 = st.columns(5)
+        m0.metric("Correos enviados", ind["correos_enviados"])
+        m1.metric("Entregados", ind["entregados"])
+        m2.metric("Sin confirmar", ind["sin_confirmar"],
                   help="ACS aceptó el correo, pero aún no informó el resultado de la entrega.")
-        m3.metric("Rebotados / no entregados / suprimidos",
-                  int(sum(n.get(e, 0) for e in ("Rebotado", "No entregado", "Suprimido"))))
-        m4.metric("Spam / cuarentena", int(sum(n.get(e, 0) for e in ("Spam", "Cuarentena"))))
+        m3.metric("Rebotados / no entregados", ind["rebotados"],
+                  help="Incluye los suprimidos por ACS.")
+        m4.metric("Spam / cuarentena", ind["spam"])
         st.caption("«Entregado» significa que el servidor de correo del destinatario recibió el mensaje; "
                    "no garantiza que esté en su bandeja principal ni que lo haya leído.")
         st.markdown("---")
@@ -643,6 +700,30 @@ elif menu == "Monitoreo y Reportes":
                 st.dataframe(det, width="stretch", hide_index=True)
                 st.download_button("📥 Descargar esta tabla (Excel)", data=excel_a_bytes({"Entregas": det}),
                                    file_name="entregas.xlsx", mime=MIME_XLSX, key="dl_entregas")
+
+        st.divider()
+        st.subheader("🔁 Reenviar a quienes no recibieron su carta")
+        candidatos, sin_nuevo = planificar_reenvio_rebotados()
+        if candidatos:
+            st.caption("Personas a las que se envió pero **ningún correo llegó**, y que ya tienen un correo "
+                       "nuevo (se cargó con «Actualizar correos»). Al reenviar se quitan las direcciones que "
+                       "rebotaron y la carta vuelve a la cola; luego pulsa «Iniciar envío masivo».")
+            st.dataframe(pd.DataFrame([{"Nombre": c["nombre"], "No llegó a": c["no_llego"],
+                                        "Se enviará a": c["correo_resultante"]} for c in candidatos]),
+                         width="stretch", hide_index=True)
+            if st.button(f"🔁 Reenviar a {len(candidatos)} persona(s)", key="btn_reenviar",
+                         disabled=pipe.activo):
+                try:
+                    n = aplicar_reenvio_rebotados(candidatos, log=lambda m: None)
+                    st.success(f"{n} envío(s) devueltos a la cola. Ve a «Envío Masivo de Correos» y "
+                               "pulsa «Iniciar envío masivo».")
+                except Exception as e:
+                    st.error(str(e))
+        else:
+            st.info("No hay personas con correo nuevo pendientes de reenviar.")
+        if sin_nuevo:
+            st.warning(f"{sin_nuevo} persona(s) no recibieron su carta y aún no tienen un correo nuevo. "
+                       "Cárgalo en «Procesamiento de archivos → Actualizar correos».")
 
         st.divider()
         st.subheader("📥 Reporte final (Excel de control)")
