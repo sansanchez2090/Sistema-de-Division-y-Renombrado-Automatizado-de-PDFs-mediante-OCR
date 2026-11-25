@@ -10,6 +10,7 @@ RUTA_DB = os.path.join(DIR_DATOS, "proyecto.db")
 CARPETA_SALIDA = os.path.join(DIR_DATOS, "pdfs_divididos")
 CARPETA_REPORTES = os.path.join(DIR_DATOS, "reportes")
 CARPETA_ENTRADA = os.path.join(DIR_DATOS, "entrada_pdfs")  # PDFs subidos desde la UI
+CARPETA_ENTRADA_EXCEL = os.path.join(DIR_DATOS, "entrada_excel")  # Excels subidos desde la UI
 
 # Modo de journal de SQLite. WAL es lo mejor en disco local, pero NO funciona sobre
 # sistemas de archivos de red (Azure Files / SMB): allí usa DELETE.
