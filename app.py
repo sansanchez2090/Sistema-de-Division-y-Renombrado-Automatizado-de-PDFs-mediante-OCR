@@ -251,11 +251,11 @@ if menu == "Procesamiento de archivos":
 
     with sub_tab1:
         st.subheader("Importación de Bases de Datos de Destinatarios")
-        
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Total en Lista de Destinatarios", verificar_completitud()["total_lista"])
-        m2.metric("Registros Nuevos Agregados", st.session_state.metricas_carga["nuevos"])
-        m3.metric("Registros que ya Existían", st.session_state.metricas_carga["ya_existian"])
+
+        # Las KPIs se ven aquí arriba, pero se dibujan al FINAL de la pestaña: así, tras
+        # pulsar «Procesar e Importar», ya muestran lo recién importado (Streamlit dibuja
+        # de arriba hacia abajo en cada clic).
+        zona_kpis = st.container()
 
         excel_files = st.file_uploader("Sube uno o varios archivos Excel maestro (.xlsx o .xlsm)",
                                        type=["xlsx", "xlsm"], accept_multiple_files=True)
@@ -370,6 +370,12 @@ if menu == "Procesamiento de archivos":
                                    f"{r['reencolados']} envío(s) vuelven a la cola.")
                     except Exception as e:
                         st.error(str(e))
+
+        with zona_kpis:
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Total en Lista de Destinatarios", verificar_completitud()["total_lista"])
+            m2.metric("Registros Nuevos Agregados", st.session_state.metricas_carga["nuevos"])
+            m3.metric("Registros que ya Existían", st.session_state.metricas_carga["ya_existian"])
 
     with sub_tab2:
         st.subheader("División y Reconocimiento Óptico (OCR)")
