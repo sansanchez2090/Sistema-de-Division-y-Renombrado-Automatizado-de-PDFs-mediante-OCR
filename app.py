@@ -172,8 +172,8 @@ if menu == "Procesamiento de archivos":
         m2.metric("Registros Nuevos Agregados", st.session_state.metricas_carga["nuevos"])
         m3.metric("Registros que ya Existían", st.session_state.metricas_carga["ya_existian"])
 
-        excel_files = st.file_uploader("Sube uno o varios archivos Excel maestro (.xlsx)",
-                                       type=["xlsx", "xls"], accept_multiple_files=True)
+        excel_files = st.file_uploader("Sube uno o varios archivos Excel maestro (.xlsx o .xlsm)",
+                                       type=["xlsx", "xlsm"], accept_multiple_files=True)
         if excel_files:
             hojas_por_archivo = {}
             for excel_file in excel_files:

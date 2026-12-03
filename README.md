@@ -175,7 +175,7 @@ El menú lateral tiene dos secciones: **Procesamiento de archivos** y **Reportes
 
 ### 1. Procesamiento de archivos
 
-**Carga de Excel maestros.** Sube uno o varios `.xlsx` y elige las pestañas. La fila de encabezados puede estar en cualquiera de las primeras 30 filas. Encabezados reconocidos (sin importar mayúsculas, tildes ni espacios):
+**Carga de Excel maestros.** Sube uno o varios `.xlsx` o `.xlsm` (con macros; las macros no se ejecutan) y elige las pestañas. La fila de encabezados puede estar en cualquiera de las primeras 30 filas. Encabezados reconocidos (sin importar mayúsculas, tildes ni espacios):
 
 | Campo   | Encabezados aceptados          | Obligatorio              |
 | ------- | ------------------------------ | ------------------------ |
