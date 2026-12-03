@@ -145,29 +145,7 @@ streamlit run app.py
 
 La app queda en `http://localhost:8501`.
 
-**Como servicio (Ubuntu)**: crea `/etc/systemd/system/cartas.service`:
-
-```ini
-[Unit]
-Description=Automatizacion de Cartas PGN
-After=network.target
-
-[Service]
-User=azureuser
-WorkingDirectory=/home/azureuser/cartas
-ExecStart=/home/azureuser/cartas/venv/bin/streamlit run app.py --server.port 8501 --server.address 127.0.0.1
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now cartas
-```
-
-En Windows Server puedes usar el Programador de tareas (_al iniciar el sistema_) o NSSM.
+También puedes usar `python lanzador.py`: arranca igual que el ejecutable (abre el navegador sola y evita dos copias). `python lanzador.py --diagnostico` comprueba Tesseract y Poppler.
 
 **Acceso remoto sin exponerla a internet**: la app no tiene inicio de sesión. Si corre en un servidor, escucha solo en `127.0.0.1` y entra con un túnel (`ssh -L 8501:localhost:8501 usuario@servidor`), una VPN o Azure Bastion. **No abras el puerto 8501 a todo internet.**
 
