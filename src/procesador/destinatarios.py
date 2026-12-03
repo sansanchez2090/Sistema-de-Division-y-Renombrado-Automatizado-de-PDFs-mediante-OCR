@@ -6,7 +6,7 @@ import sqlite3
 from .config import CAMPOS_EDITABLES, RUTA_DB
 from .db import conectar
 from .excel import leer_destinatarios_hoja, validar_registros
-from .texto import correo_valido, normalizar_texto, separar_correos
+from .texto import normalizar_texto
 
 _SQL_INSERT = (
     "INSERT INTO destinatarios (excel_origen, pestana, id_excel, nombre,"
@@ -41,12 +41,11 @@ def cargar_excel(excel_path, hojas, ruta_db=RUTA_DB, log=print):
     - Los que ya existen se ignoran (no se modifica nada).
     - Si una pestaña tiene IDs repetidos o vacíos, NO se carga y se avisa.
     - Si un nombre ya existe bajo otro ID, se avisa y no se inserta.
-    - Devuelve además "sin_correo" (nombres sin correo válido) y "hojas_sin_correo"
-      (pestañas donde NINGUNA fila tiene correo válido: casi seguro un encabezado no reconocido).
+    El correo se guarda solo como dato informativo (no se valida).
     """
     excel = os.path.basename(excel_path)
     resultado = {"nuevos": 0, "ya_existian": 0, "conflictos": 0, "hojas_con_error": [],
-                 "sin_correo": [], "hojas_sin_correo": [], "conflictos_detalle": []}
+                 "conflictos_detalle": []}
     con = conectar(ruta_db)
     try:
         for hoja in hojas:
@@ -65,15 +64,6 @@ def cargar_excel(excel_path, hojas, ruta_db=RUTA_DB, log=print):
                     log(f"   - {e}")
                 resultado["hojas_con_error"].append(hoja)
                 continue
-
-            sin = [r["nombre"] for r in registros if not correo_valido(r["correo"])]
-            if sin and len(sin) == len(registros):
-                resultado["hojas_sin_correo"].append(hoja)  # ninguna fila tiene correo válido
-                log(f"[AVISO] Pestaña '{hoja}': ninguna fila tiene correo válido. "
-                    "¿La columna se llama 'Correo' o 'Correo electrónico'?")
-            elif sin:
-                resultado["sin_correo"].extend(sin)
-                log(f"[AVISO] Pestaña '{hoja}': {len(sin)} persona(s) sin correo válido.")
 
             nuevos_hoja = _cargar_hoja(con, excel, hoja, registros, resultado, log)
             con.commit()
@@ -267,104 +257,3 @@ def aplicar_recarga(plan, ruta_db=RUTA_DB, log=print):
     log(f"[OK] Recarga aplicada: {insertados} nuevos, {actualizados} actualizados.")
     return {"insertados": insertados, "actualizados": actualizados}
 
-
-# ----------------------------------------------------------------------
-# Actualización de correos (solo el campo correo, de personas ya cargadas)
-# ----------------------------------------------------------------------
-def _accion_segun_envio(estado_envio):
-    if estado_envio in ("SIN_CORREO", "FALLIDO"):
-        return "Se reencola: saldrá en el próximo envío"
-    if estado_envio == "ENVIADO":
-        return "Ya enviado: solo se actualiza el dato, NO se reenvía"
-    if estado_envio == "INCIERTO":
-        return "Envío incierto: solo se actualiza el dato; tú decides si reintentar"
-    return "Se usará en el próximo envío"  # sin envío aún, o PENDIENTE
-
-
-def planificar_actualizacion_correos(excel_path, hojas, ruta_db=RUTA_DB):
-    """
-    Compara los correos del Excel con la BD SIN escribir nada. Solo toca el CORREO.
-    La persona se identifica por su nombre (único en la BD); además el ID del Excel
-    debe coincidir con el de la BD, para no asignar un correo a otra persona si el
-    Excel cambió. No agrega personas, no cambia nombres, no borra ni vacía correos.
-    """
-    plan = {"cambios": [], "sin_cambio": 0, "sin_correo_en_excel": 0,
-            "no_encontrados": [], "id_distinto": [], "invalidos": [], "hojas_con_error": []}
-    vistos = set()
-    con = conectar(ruta_db)
-    try:
-        for hoja in hojas:
-            registros = leer_destinatarios_hoja(excel_path, hoja)
-            if registros is None:
-                plan["hojas_con_error"].append(f"{hoja}: sin columna Nombre")
-                continue
-            errores = validar_registros(registros)
-            if errores:
-                plan["hojas_con_error"].extend(f"{hoja}: {e}" for e in errores)
-                continue
-
-            for reg in registros:
-                nn = normalizar_texto(reg["nombre"])
-                fila = con.execute(
-                    "SELECT d.id, d.nombre, d.id_excel, d.correo, e.estado AS estado_envio"
-                    " FROM destinatarios d LEFT JOIN envios e ON e.destinatario_id = d.id"
-                    " WHERE d.nombre_norm = ?", (nn,),
-                ).fetchone()
-                if fila is None:
-                    plan["no_encontrados"].append(f"{reg['nombre']} (ID {reg['id']}, '{hoja}')")
-                    continue
-                if fila["id_excel"] != reg["id"]:
-                    plan["id_distinto"].append(
-                        f"{reg['nombre']}: ID {reg['id']} en el Excel, {fila['id_excel']} en la base")
-                    continue
-                if fila["id"] in vistos:
-                    plan["invalidos"].append(f"{reg['nombre']}: aparece repetido en el Excel")
-                    continue
-                vistos.add(fila["id"])
-
-                nuevo = reg["correo"].strip()
-                if not nuevo:  # un Excel con la celda vacía NO borra un correo existente
-                    plan["sin_correo_en_excel"] += 1
-                    continue
-                if not correo_valido(nuevo):
-                    plan["invalidos"].append(f"{reg['nombre']}: «{nuevo}»")
-                    continue
-                if (fila["correo"] or "").strip() == nuevo:
-                    plan["sin_cambio"] += 1
-                    continue
-                plan["cambios"].append({
-                    "db_id": fila["id"], "nombre": fila["nombre"],
-                    "correo_anterior": fila["correo"] or "", "correo_nuevo": nuevo,
-                    "estado_envio": fila["estado_envio"] or "—",
-                    "accion": _accion_segun_envio(fila["estado_envio"]),
-                })
-    finally:
-        con.close()
-    return plan
-
-
-def aplicar_actualizacion_correos(plan, ruta_db=RUTA_DB, log=print):
-    """
-    Aplica un plan de planificar_actualizacion_correos().
-    - Actualiza destinatarios.correo (lo que se usará en los envíos siguientes).
-    - Los envíos SIN_CORREO o FALLIDO de esas personas vuelven a PENDIENTE.
-    - Los ENVIADO / INCIERTO NO se tocan: no se reenvía nada automáticamente.
-    El historial de a qué dirección salió cada correo queda en envios.correo.
-    """
-    con = conectar(ruta_db)
-    try:
-        if con.execute("SELECT 1 FROM envios WHERE estado='ENVIANDO' LIMIT 1").fetchone():
-            raise RuntimeError("Hay un envío en curso: espera a que termine para actualizar correos.")
-        actualizados = reencolados = 0
-        for c in plan["cambios"]:
-            con.execute("UPDATE destinatarios SET correo=? WHERE id=?", (c["correo_nuevo"], c["db_id"]))
-            actualizados += 1
-            cur = con.execute(
-                "UPDATE envios SET estado='PENDIENTE', error=NULL"
-                " WHERE destinatario_id=? AND estado IN ('SIN_CORREO','FALLIDO')", (c["db_id"],))
-            reencolados += cur.rowcount
-        con.commit()
-    finally:
-        con.close()
-    log(f"[OK] Correos actualizados: {actualizados}; envíos reencolados: {reencolados}.")
-    return {"actualizados": actualizados, "reencolados": reencolados}

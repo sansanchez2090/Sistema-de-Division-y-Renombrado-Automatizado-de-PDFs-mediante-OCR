@@ -42,42 +42,6 @@ CREATE TABLE IF NOT EXISTS paginas (
     archivo          TEXT,
     texto_ocr        TEXT
 );
-
-CREATE TABLE IF NOT EXISTS envios (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    destinatario_id  INTEGER NOT NULL UNIQUE REFERENCES destinatarios(id),
-    estado           TEXT NOT NULL DEFAULT 'PENDIENTE',
-    correo           TEXT,
-    archivo          TEXT,
-    intentos         INTEGER NOT NULL DEFAULT 0,
-    message_id       TEXT,
-    error            TEXT,
-    creado_en        TEXT,
-    enviado_en       TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_envios_estado ON envios(estado);
-
--- Estado de ENTREGA informado por ACS (rebotes, spam...), sincronizado desde Azure Monitor.
--- Una fila por mensaje y destinatario (un mismo mensaje puede llevar varios correos).
-CREATE TABLE IF NOT EXISTS entregas (
-    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-    message_id         TEXT NOT NULL,
-    destinatario       TEXT NOT NULL,
-    estado             TEXT NOT NULL,
-    detalle            TEXT,
-    smtp               TEXT,
-    rebote_permanente  INTEGER,
-    fecha_evento       TEXT,
-    sincronizado_en    TEXT,
-    UNIQUE (message_id, destinatario)
-);
-CREATE INDEX IF NOT EXISTS idx_entregas_mensaje ON entregas(message_id);
-
--- Datos sueltos de la aplicación (por ejemplo, la hora de la última sincronización).
-CREATE TABLE IF NOT EXISTS meta (
-    clave  TEXT PRIMARY KEY,
-    valor  TEXT
-);
 """
 
 
@@ -122,40 +86,22 @@ def respaldar_db(ruta_db, ruta_respaldo):
         origen.close()
 
 
+# Tablas del antiguo módulo de correo: en bases de datos viejas pueden existir todavía.
+_TABLAS_OBSOLETAS = ("entregas", "envios", "meta")
+
+
 def vaciar_tablas(ruta_db=RUTA_DB):
     """Borra TODO el contenido y reinicia los autoincrementales."""
     con = conectar(ruta_db)
     try:
-        con.execute("DELETE FROM entregas")
-        con.execute("DELETE FROM meta")
-        con.execute("DELETE FROM envios")
+        for tabla in _TABLAS_OBSOLETAS:  # datos personales del módulo de correo retirado
+            con.execute(f"DROP TABLE IF EXISTS {tabla}")
         con.execute("DELETE FROM paginas")
         con.execute("DELETE FROM lotes")
         con.execute("DELETE FROM destinatarios")
         con.execute(
-            "DELETE FROM sqlite_sequence WHERE name IN ('entregas','envios','paginas','lotes','destinatarios')"
+            "DELETE FROM sqlite_sequence WHERE name IN ('paginas','lotes','destinatarios')"
         )
-        con.commit()
-    finally:
-        con.close()
-
-
-def leer_meta(clave, ruta_db=RUTA_DB):
-    """Valor guardado en la tabla meta (o None)."""
-    con = conectar(ruta_db)
-    try:
-        f = con.execute("SELECT valor FROM meta WHERE clave=?", (clave,)).fetchone()
-        return f[0] if f else None
-    finally:
-        con.close()
-
-
-def guardar_meta(clave, valor, ruta_db=RUTA_DB):
-    con = conectar(ruta_db)
-    try:
-        con.execute(
-            "INSERT INTO meta (clave, valor) VALUES (?, ?)"
-            " ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor", (clave, valor))
         con.commit()
     finally:
         con.close()
