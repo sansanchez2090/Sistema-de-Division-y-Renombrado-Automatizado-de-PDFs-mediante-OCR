@@ -218,7 +218,7 @@ El menú lateral tiene tres secciones. **Nada se envía hasta que pulses el bot�
 
 ### 1. Procesamiento de archivos
 
-**Carga de Excel maestros.** Sube uno o varios `.xlsx` y elige las pestañas. La fila de encabezados puede estar en cualquiera de las primeras 30 filas. Los encabezados reconocidos (sin importar mayúsculas, tildes ni espacios):
+**Carga de Excel maestros.** Sube uno o varios `.xlsx` o `.xlsm` (con macros; las macros no se ejecutan) y elige las pestañas. La fila de encabezados puede estar en cualquiera de las primeras 30 filas. Los encabezados reconocidos (sin importar mayúsculas, tildes ni espacios):
 
 | Campo   | Encabezados aceptados          | Obligatorio                                                        |
 | ------- | ------------------------------ | ------------------------------------------------------------------ |

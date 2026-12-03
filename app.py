@@ -257,8 +257,8 @@ if menu == "Procesamiento de archivos":
         m2.metric("Registros Nuevos Agregados", st.session_state.metricas_carga["nuevos"])
         m3.metric("Registros que ya Existían", st.session_state.metricas_carga["ya_existian"])
 
-        excel_files = st.file_uploader("Sube uno o varios archivos Excel maestro (.xlsx)",
-                                       type=["xlsx", "xls"], accept_multiple_files=True)
+        excel_files = st.file_uploader("Sube uno o varios archivos Excel maestro (.xlsx o .xlsm)",
+                                       type=["xlsx", "xlsm"], accept_multiple_files=True)
         if excel_files:
             hojas_por_archivo = {}
             for excel_file in excel_files:
@@ -329,7 +329,7 @@ if menu == "Procesamiento de archivos":
             st.caption("Solo cambia el correo: no agrega personas, no cambia nombres y no borra nada. "
                        "Las personas con envío «sin correo» o «fallido» vuelven a la cola; "
                        "a quienes ya se les envió NO se les reenvía.")
-            f_cor = st.file_uploader("Excel con los correos corregidos", type=["xlsx", "xls"],
+            f_cor = st.file_uploader("Excel con los correos corregidos", type=["xlsx", "xlsm"],
                                      key="excel_correos")
             if f_cor:
                 temp_cor = guardar_excel_subido(f_cor, prefijo="correos_")
