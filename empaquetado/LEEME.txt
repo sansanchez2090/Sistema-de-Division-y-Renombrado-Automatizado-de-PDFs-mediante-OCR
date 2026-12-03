@@ -1,0 +1,39 @@
+CARTAS PGN - Procesamiento de cartas PDF
+========================================
+
+CÓMO USARLA
+-----------
+1. Doble clic en CartasPGN.exe.
+2. Se abre una ventana negra (consola) y, a los pocos segundos, la app en el navegador.
+3. NO cierres la ventana negra mientras uses la app. Para salir, ciérrala.
+4. Si vuelves a abrir CartasPGN.exe mientras ya está abierta, solo se abre el navegador.
+
+No hace falta instalar Python, Tesseract ni Poppler: vienen incluidos.
+La app solo funciona en este equipo (no se puede abrir desde otros).
+
+DÓNDE QUEDAN LOS DATOS
+----------------------
+Por defecto en:  %LOCALAPPDATA%\CartasPGN\datos
+(base de datos, PDFs divididos, archivos subidos y reportes).
+Contienen datos personales: no los compartas.
+
+Para usar otra carpeta, copia ".env.example" como ".env" (junto a CartasPGN.exe)
+y cambia DIR_DATOS. Evita carpetas de OneDrive o de red.
+
+SI ALGO FALLA
+-------------
+Abre una consola en esta carpeta y ejecuta:
+
+    CartasPGN.exe --diagnostico
+    CartasPGN.exe --diagnostico "C:\ruta\a\un\archivo.pdf"
+
+Muestra las rutas que usa la app y si Tesseract (español) y Poppler funcionan.
+
+- El antivirus o Windows SmartScreen bloquea el .exe: es un programa sin firma digital.
+  Pide a soporte que lo autorice ("Más información" > "Ejecutar de todas formas").
+- "No hay ningún puerto libre": cierra otras copias o programas que usen los puertos 8501-8550.
+
+LICENCIAS DE TERCEROS
+---------------------
+Incluye Tesseract OCR (Apache 2.0) y Poppler (GPL). Sus licencias están en
+_internal\vendor\tesseract y _internal\vendor\poppler.

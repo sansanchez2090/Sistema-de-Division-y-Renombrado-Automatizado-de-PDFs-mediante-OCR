@@ -5,8 +5,9 @@ import os
 # entorno del sistema tiene prioridad sobre el .env.
 from dotenv import load_dotenv
 
-RAIZ = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(RAIZ, ".env"), override=False)
+from src.entorno import DIR_APP, ruta_recurso
+
+load_dotenv(os.path.join(DIR_APP, ".env"), override=False)  # en el ejecutable: junto al .exe
 
 import streamlit as st
 
@@ -128,7 +129,7 @@ def dialogo_reinicio(guardar_copia):
 
 # --- NAVEGACIÓN LATERAL ---
 with st.sidebar:
-    logo_path = "logo_procuraduria.jpg"
+    logo_path = ruta_recurso("logo_procuraduria.jpg")
     if os.path.exists(logo_path):
         st.image(logo_path, width="stretch")
     else:

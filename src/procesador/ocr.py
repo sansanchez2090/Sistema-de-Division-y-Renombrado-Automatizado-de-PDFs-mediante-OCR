@@ -1,13 +1,20 @@
 """OCR (Tesseract) y rasterización de PDF (Poppler)."""
 
+import os
+
 import pytesseract
 from pdf2image import convert_from_path, pdfinfo_from_path
 from pdf2image.exceptions import PDFInfoNotInstalledError
 
+from .. import entorno
 from . import config
 
 if config.RUTA_TESSERACT:
     pytesseract.pytesseract.tesseract_cmd = config.RUTA_TESSERACT
+    if config.RUTA_TESSERACT == entorno.tesseract_incluido():
+        # El Tesseract incluido usa SUS idiomas, aunque el equipo tenga otra instalación.
+        os.environ["TESSDATA_PREFIX"] = os.path.join(os.path.dirname(config.RUTA_TESSERACT),
+                                                     "tessdata")
 
 
 def ocr_pagina(pdf_path, num_pagina):

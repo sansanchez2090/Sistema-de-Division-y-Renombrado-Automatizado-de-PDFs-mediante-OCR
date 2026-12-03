@@ -32,12 +32,16 @@ Todo el procesamiento es **local**: ninguna carta ni dato sale del equipo o serv
 ```
 .
 ├── app.py                  Interfaz de Streamlit (Procesamiento de archivos · Reportes)
+├── lanzador.py             Punto de entrada del ejecutable (también sirve en desarrollo)
+├── requirements-empaquetado.txt  Dependencias para construir el ejecutable
+├── empaquetado/            Receta y script para construir CartasPGN.exe
 ├── .env                    Configuración local (NO va a git; se crea desde .env.example)
 ├── .env.example            Plantilla de configuración
 ├── requirements.txt        Dependencias de Python
 ├── Dockerfile              Imagen con Python, Tesseract (spa) y Poppler
 ├── logo_procuraduria.jpg   Logo del menú lateral
 └── src/
+    ├── entorno.py          Rutas en desarrollo y en el ejecutable
     └── procesador/
         ├── config.py         Rutas (DIR_DATOS), umbrales de OCR y cruce, encabezados del Excel
         ├── db.py             Esquema SQLite (destinatarios, lotes, páginas), respaldo y vaciado
@@ -231,13 +235,41 @@ Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si un nom
 
 ## Empaquetado como ejecutable
 
-**Estado: viable con ajustes; no implementado todavía.** Resumen del diagnóstico:
+La app se puede distribuir como **CartasPGN.exe** (Windows): una carpeta portable que incluye Python, Streamlit, **Tesseract (con español) y Poppler**. No hace falta instalar nada en el equipo de destino.
 
-- **Herramienta recomendada:** PyInstaller en modo **carpeta** (`--onedir`), con un lanzador que arranca Streamlit (`streamlit.web.bootstrap`) y abre el navegador. Opcionalmente, Inno Setup para generar un instalador.
-- **Binarios externos:** Tesseract (con `spa.traineddata`) y Poppler deben ir dentro del paquete, y `RUTA_TESSERACT`/`RUTA_POPPLER` deben resolverse respecto a la carpeta del ejecutable.
-- **Ajustes de código necesarios:** resolver las rutas de recursos (logo, `.env`) con una función que contemple `sys._MEIPASS`, y fijar por defecto `DIR_DATOS` a una carpeta escribible (por ejemplo `%LOCALAPPDATA%\CartasPGN`), no a la carpeta de instalación.
-- **Riesgos:** tamaño (~300–400 MB con Tesseract y Poppler), falsos positivos de antivirus (más con `--onefile`), puerto 8501 ocupado, y la licencia GPL de Poppler si el paquete se distribuye fuera de la entidad.
-- **Alternativas:** Docker (ya disponible) o un paquete portable con Python embebido y un `.bat` de arranque.
+### Construir
+
+Requisitos en el equipo que construye: el `venv` del proyecto, Tesseract con `spa` y Poppler instalados (se copian de ahí).
+
+```powershell
+venv\Scripts\pip install -r requirements-empaquetado.txt
+powershell -ExecutionPolicy Bypass -File empaquetado\construir.ps1
+```
+
+Resultado: `%USERPROFILE%\CartasPGN_build\dist\CartasPGN\` (~400 MB). Se construye **fuera de OneDrive** a propósito. Opciones: `-Salida`, `-Tesseract`, `-Poppler`. Para repartirla, comprime esa carpeta completa en un ZIP.
+
+| Archivo                            | Qué hace                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `lanzador.py`                      | Punto de entrada: arranca Streamlit en `127.0.0.1`, elige puerto libre, evita dos copias y abre el navegador. |
+| `src/entorno.py`                   | Rutas en desarrollo y en el ejecutable (recursos, `.env`, carpeta de datos, OCR incluido).          |
+| `empaquetado/CartasPGN.spec`       | Receta de PyInstaller (modo carpeta, sin UPX).                                                      |
+| `empaquetado/construir.ps1`        | Construcción completa: icono, PyInstaller, copia de Tesseract/Poppler y extras.                    |
+| `empaquetado/dependencias_dll.py`  | Copia Tesseract y Poppler con **solo** las DLL que necesitan.                                      |
+| `empaquetado/LEEME.txt`            | Instrucciones para el usuario final (se copia junto al .exe).                                       |
+
+### Cómo se comporta el ejecutable
+
+- Doble clic en `CartasPGN.exe`: se abre una consola y, en ~2 segundos, la app en el navegador. **Cerrar la consola detiene la app.**
+- Escucha solo en `127.0.0.1` (no es accesible desde otros equipos).
+- Si ya está abierta, una segunda ejecución solo abre el navegador.
+- Datos por defecto en `%LOCALAPPDATA%\CartasPGN\datos`. Un `.env` junto al `.exe` permite cambiar `DIR_DATOS` u otras variables.
+- `CartasPGN.exe --diagnostico [archivo.pdf]` muestra las rutas usadas y comprueba Tesseract (español) y Poppler, sin abrir la interfaz. En desarrollo: `python lanzador.py --diagnostico`.
+
+### Notas
+
+- **Antivirus / SmartScreen:** el `.exe` no está firmado, así que algunos antivirus o SmartScreen pueden bloquearlo. Si pasa, hay que autorizarlo o firmarlo con un certificado de la entidad.
+- **Licencias:** incluye Tesseract (Apache 2.0) y Poppler (GPL); sus licencias van en `_internal\vendor`. Para uso interno no hay problema; si se distribuye fuera de la entidad, se debe ofrecer el código fuente de Poppler.
+- Es solo para Windows. En servidores, Docker sigue siendo la opción recomendada.
 
 ---
 

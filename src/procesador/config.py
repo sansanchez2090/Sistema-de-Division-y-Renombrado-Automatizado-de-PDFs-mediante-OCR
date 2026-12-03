@@ -2,10 +2,13 @@
 
 import os
 
+from .. import entorno
+
 # --- Rutas ---
 # Todo lo que la app GENERA (BD, PDFs divididos, reportes, PDFs subidos) vive bajo
-# DIR_DATOS. Por defecto es la carpeta actual; en Docker es el volumen /data.
-DIR_DATOS = os.environ.get("DIR_DATOS", ".")
+# DIR_DATOS. Por defecto es la carpeta actual; en Docker es el volumen /data; en el
+# ejecutable, %LOCALAPPDATA%\CartasPGN\datos.
+DIR_DATOS = os.environ.get("DIR_DATOS") or entorno.dir_datos_defecto()
 RUTA_DB = os.path.join(DIR_DATOS, "proyecto.db")
 CARPETA_SALIDA = os.path.join(DIR_DATOS, "pdfs_divididos")
 CARPETA_REPORTES = os.path.join(DIR_DATOS, "reportes")
@@ -19,8 +22,9 @@ MODO_JOURNAL = os.environ.get("SQLITE_JOURNAL_MODE", "WAL").upper()
 # Si Tesseract o Poppler no están en el PATH (Windows), define las variables de
 # entorno RUTA_TESSERACT / RUTA_POPPLER o asigna aquí la ruta directamente.
 # Ej.: r"C:\Program Files\Tesseract-OCR\tesseract.exe" | r"C:\poppler\Library\bin"
-RUTA_TESSERACT = os.environ.get("RUTA_TESSERACT")
-RUTA_POPPLER = os.environ.get("RUTA_POPPLER")
+# En el ejecutable se usan, si no se indica otra cosa, los que vienen incluidos.
+RUTA_TESSERACT = os.environ.get("RUTA_TESSERACT") or entorno.tesseract_incluido()
+RUTA_POPPLER = os.environ.get("RUTA_POPPLER") or entorno.poppler_incluido()
 
 # --- Excel ---
 COLUMNAS = ("id", "nombre", "cargo", "entidad", "correo")
