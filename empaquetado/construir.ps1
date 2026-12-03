@@ -7,9 +7,11 @@
     2. Compila la app con PyInstaller (empaquetado\CartasPGN.spec).
     3. Copia Tesseract (con español) y Poppler a _internal\vendor, con SOLO las DLL
        que necesitan (empaquetado\dependencias_dll.py).
-    4. Deja junto al .exe la plantilla .env.example y el LEEME.txt.
+    4. Deja junto al .exe la plantilla .env.example, el LEEME.txt y el instructivo
+       (docs\Instructivo_CartasPGN.pdf, si existe).
+    5. Comprime la carpeta en <Salida>\CartasPGN.zip, lista para distribuir.
 
-    Resultado: <Salida>\dist\CartasPGN\CartasPGN.exe
+    Resultado: <Salida>\dist\CartasPGN\CartasPGN.exe y <Salida>\CartasPGN.zip
     Construye FUERA de OneDrive (por defecto %USERPROFILE%\CartasPGN_build).
 
 .EXAMPLE
@@ -77,8 +79,23 @@ Get-ChildItem $licPoppler -Filter "COPYING*" -ErrorAction SilentlyContinue |
 # --- 4. extras junto al .exe ---------------------------------------------------------
 Copy-Item (Join-Path $raiz ".env.example") (Join-Path $dist ".env.example")
 Copy-Item (Join-Path $PSScriptRoot "LEEME.txt") (Join-Path $dist "LEEME.txt")
+$instructivo = Join-Path $raiz "docs\Instructivo_CartasPGN.pdf"
+if (Test-Path $instructivo) {
+    Copy-Item $instructivo (Join-Path $dist "Instructivo_CartasPGN.pdf")
+} else {
+    Write-Warning "No se encontró $instructivo : el paquete se genera sin instructivo."
+}
+
+# --- 5. ZIP para distribuir ----------------------------------------------------------
+$zip = Join-Path $Salida "CartasPGN.zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
+Push-Location (Join-Path $Salida "dist")
+try { tar.exe -a -c -f $zip CartasPGN } finally { Pop-Location }
+if ($LASTEXITCODE -ne 0) { throw "No se pudo crear el ZIP (código $LASTEXITCODE)." }
 
 $mb = [math]::Round(((Get-ChildItem $dist -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 0)
+$mbZip = [math]::Round((Get-Item $zip).Length / 1MB, 0)
 Write-Host ""
 Write-Host "Listo: $dist\CartasPGN.exe  ($mb MB)" -ForegroundColor Green
+Write-Host "ZIP para distribuir: $zip  ($mbZip MB)" -ForegroundColor Green
 Write-Host "Prueba rápida: & '$dist\CartasPGN.exe' --diagnostico"

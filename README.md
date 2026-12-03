@@ -224,14 +224,16 @@ venv\Scripts\pip install -r requirements-empaquetado.txt
 powershell -ExecutionPolicy Bypass -File empaquetado\construir.ps1
 ```
 
-Resultado: `%USERPROFILE%\CartasPGN_build\dist\CartasPGN\` (~400 MB). Se construye **fuera de OneDrive** a propósito. Opciones: `-Salida`, `-Tesseract`, `-Poppler`. Para repartirla, comprime esa carpeta completa en un ZIP.
+Resultado: la carpeta `%USERPROFILE%\CartasPGN_build\dist\CartasPGN\` (~400 MB) y, listo para repartir, `%USERPROFILE%\CartasPGN_build\CartasPGN.zip` (~150 MB). Se construye **fuera de OneDrive** a propósito. Opciones: `-Salida`, `-Tesseract`, `-Poppler`.
+
+El paquete incluye el instructivo de uso para el usuario final (`docs/Instructivo_CartasPGN.pdf`, con capturas de pantalla). Si ese PDF no existe, el script avisa y genera el paquete sin él.
 
 | Archivo                            | Qué hace                                                                                          |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `lanzador.py`                      | Punto de entrada: arranca Streamlit en `127.0.0.1`, elige puerto libre, evita dos copias y abre el navegador. |
 | `src/entorno.py`                   | Rutas en desarrollo y en el ejecutable (recursos, `.env`, carpeta de datos, OCR incluido).          |
 | `empaquetado/CartasPGN.spec`       | Receta de PyInstaller (modo carpeta, sin UPX).                                                      |
-| `empaquetado/construir.ps1`        | Construcción completa: icono, PyInstaller, copia de Tesseract/Poppler y extras.                    |
+| `empaquetado/construir.ps1`        | Construcción completa: icono, PyInstaller, copia de Tesseract/Poppler, extras e instructivo, y ZIP. |
 | `empaquetado/dependencias_dll.py`  | Copia Tesseract y Poppler con **solo** las DLL que necesitan.                                      |
 | `empaquetado/LEEME.txt`            | Instrucciones para el usuario final (se copia junto al .exe).                                       |
 
@@ -241,7 +243,7 @@ Resultado: `%USERPROFILE%\CartasPGN_build\dist\CartasPGN\` (~400 MB). Se constru
 - Escucha solo en `127.0.0.1` (no es accesible desde otros equipos).
 - Si ya está abierta, una segunda ejecución solo abre el navegador.
 - Datos por defecto en `%LOCALAPPDATA%\CartasPGN\datos`. Un `.env` junto al `.exe` permite cambiar `DIR_DATOS` u otras variables.
-- `CartasPGN.exe --diagnostico [archivo.pdf]` muestra las rutas usadas y comprueba Tesseract (español) y Poppler, sin abrir la interfaz. En desarrollo: `python lanzador.py --diagnostico`.
+- `CartasPGN.exe --diagnostico [archivo.pdf]` muestra las rutas usadas y comprueba Tesseract (español) y Poppler, sin abrir la interfaz. El botón **Verificar Dependencias** de la app comprueba lo mismo (Tesseract con español, y `pdfinfo` y `pdftoppm` de Poppler). En desarrollo: `python lanzador.py --diagnostico`.
 
 ### Notas
 

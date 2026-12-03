@@ -9,6 +9,7 @@ CÓMO USARLA
 4. Si vuelves a abrir CartasPGN.exe mientras ya está abierta, solo se abre el navegador.
 
 No hace falta instalar Python, Tesseract ni Poppler: vienen incluidos.
+Guía completa, con capturas de pantalla: Instructivo_CartasPGN.pdf (en esta carpeta).
 La app solo funciona en este equipo (no se puede abrir desde otros).
 
 DÓNDE QUEDAN LOS DATOS

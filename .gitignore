@@ -18,6 +18,7 @@ temp_*.xls
 
 # Archivos
 *.pdf
+!docs/Instructivo_CartasPGN.pdf
 # Secretos
 *.pem
 secrets*
