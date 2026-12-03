@@ -173,35 +173,9 @@ streamlit run app.py
 
 Por defecto la app queda en `http://localhost:8501`.
 
-### Dejarla como servicio (Ubuntu)
-
-Crea `/etc/systemd/system/cartas.service`:
-
-```ini
-[Unit]
-Description=Automatizacion de Cartas PGN
-After=network.target
-
-[Service]
-User=azureuser
-WorkingDirectory=/home/azureuser/cartas
-ExecStart=/home/azureuser/cartas/.venv/bin/streamlit run app.py --server.port 8501 --server.address 127.0.0.1
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now cartas
-```
-
-En Windows Server puedes usar el Programador de tareas (_al iniciar el sistema_) o una herramienta como NSSM.
-
 ### Cómo entrar sin exponerla a internet
 
-La aplicación **no tiene inicio de sesión**: cualquiera que llegue a la pantalla puede enviar correos. Por eso el ejemplo anterior escucha solo en `127.0.0.1`. Entra mediante un túnel:
+La aplicación **no tiene inicio de sesión**: cualquiera que llegue a la pantalla puede enviar correos. Por eso conviene que escuche solo en `127.0.0.1` (`streamlit run app.py --server.address 127.0.0.1`) y entrar mediante un túnel:
 
 ```bash
 ssh -L 8501:localhost:8501 azureuser@IP_DE_LA_VM
