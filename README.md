@@ -3,8 +3,8 @@
 Aplicación web (Streamlit) que automatiza la preparación de cartas oficiales:
 
 1. **Importa** los destinatarios desde uno o varios Excel.
-2. **Divide** un PDF escaneado de cartas (OCR con Tesseract): asigna cada página a su destinatario y guarda un PDF con su nombre.
-3. **Reporta** el resultado: seguimiento por persona, páginas por revisar, descarga de los PDFs por lote y un Excel de control.
+2. **Divide** un PDF escaneado de cartas (OCR con Tesseract): asigna cada carta a su destinatario y guarda un PDF con su nombre. Cada carta puede tener **una o varias páginas** (hasta 10), siempre que todas las del PDF midan lo mismo.
+3. **Reporta** el resultado: seguimiento por persona, cartas por revisar, descarga de los PDFs por lote y un Excel de control.
 
 Todo el procesamiento es **local**: ninguna carta ni dato sale del equipo o servidor donde corre la app.
 
@@ -50,11 +50,11 @@ Todo el procesamiento es **local**: ninguna carta ni dato sale del equipo o serv
         ├── ocr.py            OCR de la parte superior de cada página y verificación de dependencias
         ├── texto.py          Normalización de nombres e IDs
         ├── matching.py       Cruce difuso de nombres (rapidfuzz)
-        ├── lotes.py          Procesamiento de un PDF (reanudable)
+        ├── lotes.py          Procesamiento de un PDF por cartas de N páginas (reanudable)
         ├── tarea.py          Hilo de procesamiento en segundo plano (progreso, registro, cancelar)
         ├── rematch.py        Reintento de páginas sin coincidencia, sin repetir el OCR
         ├── descargas.py      ZIP por lote con los PDFs OK
-        ├── reporte.py        Seguimiento, páginas por revisar y Excel de control
+        ├── reporte.py        Seguimiento, cartas por revisar y Excel de control
         ├── verificacion.py   Completitud del proceso
         └── reinicio.py       Reinicio de campaña (reporte final + vaciado)
 ```
@@ -169,17 +169,27 @@ El menú lateral tiene dos secciones: **Procesamiento de archivos** y **Reportes
 
 Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si un nombre ya existe con otro archivo, pestaña o ID, esa persona no se carga y se muestra el detalle. Volver a cargar un Excel **no modifica** a las personas que ya existían.
 
-**Procesar lotes PDF.** Sube el PDF escaneado y pulsa **Iniciar OCR y División**. El proceso corre en segundo plano con barra de progreso, registro de actividad y botón **Cancelar**. Cada página se asigna a un destinatario y se guarda como un PDF con su nombre en `DIR_DATOS/pdfs_divididos`. Si el PDF ya se había procesado por completo, la app lo avisa y no repite nada.
+**Procesar lotes PDF.** Sube el PDF escaneado, indica las **Páginas por carta** y pulsa **Iniciar OCR y División**. El proceso corre en segundo plano con barra de progreso, registro de actividad y botón **Cancelar**. Cada carta se asigna a un destinatario y se guarda como un PDF con su nombre en `DIR_DATOS/pdfs_divididos`. Si el PDF ya se había procesado por completo, la app lo avisa y no repite nada.
 
-**Reintentar páginas sin coincidencia.** Si agregaste personas después de procesar, vuelve a cruzar solo las páginas `SIN_MATCH` con la lista actual, **sin repetir el OCR**.
+**Cartas de varias páginas.** Por defecto cada página es una carta (**Páginas por carta = 1**). Si todas las cartas del PDF tienen la misma longitud (por ejemplo, 2 páginas generadas con combinación de correspondencia desde una plantilla), indica esa cantidad (de 1 a 10):
 
-**Descargar los PDFs divididos.** En cada lote, **Preparar ZIP** empaqueta las cartas con coincidencia segura (`OK`) y aparece el botón de descarga. Las páginas por revisar o sin coincidencia no se incluyen.
+- El PDF se divide en **bloques de N páginas consecutivas** (1–2, 3–4…) y cada bloque se guarda como **un solo PDF** con todas sus páginas.
+- El OCR se hace solo en la **primera página** de cada bloque, que debe contener el encabezado con el nombre del destinatario. Con cartas de 2 páginas el proceso tarda la mitad.
+- Sirve también para escaneos **a doble cara**: una carta de una hoja escaneada por ambos lados son 2 páginas.
+- Al subir el PDF la app muestra cuántas cartas saldrán (*«120 páginas → 60 cartas de 2 páginas»*). Si el total **no es múltiplo** de N, avisa y permite procesar igual: la última carta queda con las páginas que sobran.
+- **Desalineamiento:** si a una carta le falta o le sobra una página, las siguientes quedan corridas y salen sin coincidencia. Con **3 cartas seguidas sin coincidencia** la app avisa; en ese caso revisa también la carta **anterior** a la primera sin coincidencia, que puede haber quedado con una página de otra persona.
+- Un PDF ya procesado **no se puede volver a procesar con otra cantidad** de páginas por carta (las personas quedarían duplicadas). Si la cantidad era incorrecta, reinicia la campaña. Con la misma cantidad, el PDF se reanuda donde quedó, como siempre.
+- Si tienes cartas de distinta longitud, sepáralas en PDF distintos y procesa cada uno con su cantidad.
+
+**Reintentar páginas sin coincidencia.** Si agregaste personas después de procesar, vuelve a cruzar solo las cartas `SIN_MATCH` con la lista actual, **sin repetir el OCR**. Funciona igual con cartas de varias páginas.
+
+**Descargar los PDFs divididos.** En cada lote, **Preparar ZIP** empaqueta las cartas con coincidencia segura (`OK`) y aparece el botón de descarga. Las cartas por revisar o sin coincidencia no se incluyen. En la lista de lotes, los procesados con varias páginas por carta muestran el número de cartas (por ejemplo, *«60 OK de 60 cartas (2 págs. c/u)»*).
 
 ### 2. Reportes
 
-- **Indicadores**: destinatarios en la lista, páginas procesadas, páginas `SIN_MATCH` y páginas por revisar.
+- **Indicadores**: destinatarios en la lista, cartas procesadas, cartas `SIN_MATCH` y cartas por revisar. Con una página por carta, «cartas» y «páginas» son lo mismo.
 - **Seguimiento por persona**: una fila por destinatario con ID, nombre, cargo, entidad, correo, **Estado final** (`Carta lista`, `Carta por revisar`, `Sin carta`) y el PDF asignado. Se puede filtrar y descargar lo que se ve.
-- **Páginas por revisar manualmente**: las que no se asignaron con certeza, con el texto leído por el OCR.
+- **Cartas por revisar manualmente**: las que no se asignaron con certeza, con su rango de páginas (por ejemplo, `5-6`) y el texto leído por el OCR.
 - **Excel de control**: con formato (encabezado amarillo institucional, estados en colores, filtros, orientación horizontal) y tres hojas: _Resumen_, _Seguimiento_ y _Por revisar_ (con columnas para anotar «Resuelto» y «Observación»).
 
 ### Menú lateral
@@ -191,7 +201,7 @@ Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si un nom
 
 ## Estados
 
-**Página del PDF**
+**Carta (una o varias páginas del PDF)**
 
 | Estado              | Significado                                                                   |
 | ------------------- | ----------------------------------------------------------------------------- |
@@ -199,7 +209,7 @@ Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si un nom
 | `REVISAR`           | Dos destinatarios muy parecidos: revisión manual.                             |
 | `DUPLICADO_REVISAR` | Ya existía una carta para esa persona.                                        |
 | `SIN_MATCH`         | No se encontró destinatario (hoja en blanco, reverso, nombre ilegible…).      |
-| `ERROR`             | Falló el procesamiento de la página; se reintenta al reprocesar el mismo PDF. |
+| `ERROR`             | Falló el procesamiento de la carta; se reintenta al reprocesar el mismo PDF.  |
 
 **Estado final de la persona**
 
@@ -269,6 +279,7 @@ El paquete incluye el instructivo de uso para el usuario final (`docs/Instructiv
 | «No se encontró Tesseract / Poppler» | Instálalos y comprueba el `PATH`, o define `RUTA_TESSERACT` / `RUTA_POPPLER` en el `.env`. Usa el botón _Verificar Dependencias_. |
 | «Le falta el idioma español (spa)»   | Instala `tesseract-ocr-spa` (Linux) o marca _Spanish_ al instalar Tesseract (Windows).                                            |
 | La pestaña del Excel no se carga     | Falta la columna `Nombre`/`Nombre completo` o `ID`, o hay IDs repetidos o vacíos.                                                 |
-| Muchas páginas `SIN_MATCH`           | Revisa la calidad del escaneo (300 dpi) y que los nombres del Excel coincidan con los de la carta.                                |
+| Muchas cartas `SIN_MATCH`            | Revisa la calidad del escaneo (300 dpi) y que los nombres del Excel coincidan con los de la carta. Con cartas de varias páginas, revisa que todas midan lo mismo (desalineamiento). |
+| «Este PDF ya se procesó con N página(s) por carta» | Usa la misma cantidad que la primera vez o, si era incorrecta, reinicia la campaña. |
 | `database is locked`                 | La base debe estar en disco local. Si `DIR_DATOS` es una unidad de red, usa `SQLITE_JOURNAL_MODE=DELETE`.                         |
 | Cambié el `.env` y no pasa nada      | Reinicia Streamlit: el `.env` se lee al arrancar.                                                                                 |

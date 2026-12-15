@@ -10,16 +10,20 @@ from .db import conectar
 
 
 def listar_lotes(ruta_db=RUTA_DB):
-    """Lotes con su cantidad de páginas OK, del más reciente al más antiguo."""
+    """Lotes con su cantidad de cartas (total y OK), del más reciente al más antiguo."""
     con = conectar(ruta_db)
     try:
         filas = con.execute(
-            "SELECT l.id, l.fecha, l.pdf_origen, l.total_paginas, l.estado, "
+            "SELECT l.id, l.fecha, l.pdf_origen, l.total_paginas, l.estado, l.paginas_por_carta, "
             "       COALESCE(SUM(p.estado = 'OK'), 0) AS ok "
             "FROM lotes l LEFT JOIN paginas p ON p.lote_id = l.id "
             "GROUP BY l.id ORDER BY l.id DESC"
         ).fetchall()
-        return [dict(f) for f in filas]
+        lotes = [dict(f) for f in filas]
+        for lt in lotes:  # la última carta puede quedar incompleta: se redondea hacia arriba
+            n = lt["paginas_por_carta"] or 1
+            lt["total_cartas"] = -(-(lt["total_paginas"] or 0) // n)
+        return lotes
     finally:
         con.close()
 

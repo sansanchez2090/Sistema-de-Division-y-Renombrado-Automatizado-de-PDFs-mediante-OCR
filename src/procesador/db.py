@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS lotes (
     hash_pdf       TEXT,
     total_paginas  INTEGER,
     estado         TEXT NOT NULL DEFAULT 'EN_PROCESO',
-    duracion_seg   REAL DEFAULT 0
+    duracion_seg   REAL DEFAULT 0,
+    paginas_por_carta  INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS paginas (
@@ -40,9 +41,25 @@ CREATE TABLE IF NOT EXISTS paginas (
     puntaje          REAL,
     estado           TEXT NOT NULL,
     archivo          TEXT,
-    texto_ocr        TEXT
+    texto_ocr        TEXT,
+    num_paginas      INTEGER NOT NULL DEFAULT 1   -- páginas de la carta (desde num_pagina)
 );
 """
+
+# Columnas agregadas después de la primera versión: (tabla, columna, definición).
+# conectar() las crea en bases de datos antiguas sin tocar sus datos.
+_COLUMNAS_NUEVAS = (
+    ("lotes", "paginas_por_carta", "INTEGER NOT NULL DEFAULT 1"),
+    ("paginas", "num_paginas", "INTEGER NOT NULL DEFAULT 1"),
+)
+
+
+def _migrar(con):
+    for tabla, columna, definicion in _COLUMNAS_NUEVAS:
+        existentes = {r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")}
+        if columna not in existentes:
+            con.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {definicion}")
+    con.commit()
 
 
 def conectar(ruta_db=RUTA_DB):
@@ -60,6 +77,7 @@ def conectar(ruta_db=RUTA_DB):
             "Muévela o bórrala y vuelve a cargar el Excel."
         )
     con.executescript(ESQUEMA)
+    _migrar(con)
     return con
 
 

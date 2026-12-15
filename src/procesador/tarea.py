@@ -7,7 +7,7 @@ import threading
 from collections import deque
 
 from .config import CARPETA_SALIDA, RUTA_DB
-from .lotes import procesar_carpeta, procesar_lote
+from .lotes import procesar_carpeta, procesar_lote, validar_paginas_por_carta
 
 
 class TareaProceso:
@@ -51,22 +51,26 @@ class TareaProceso:
         }
 
     # -- control ----------------------------------------------------------------
-    def iniciar(self, *, pdf_path=None, carpeta_pdfs=None, tarea=None):
+    def iniciar(self, *, pdf_path=None, carpeta_pdfs=None, tarea=None, paginas_por_carta=1):
         """
         pdf_path / carpeta_pdfs: qué procesar.
+        paginas_por_carta: longitud fija de cada carta del PDF (1 por defecto).
         tarea: callable(detener_event) para sustituir el procesamiento (pruebas).
         """
         if self.activo:
             raise RuntimeError("Ya hay un proceso en marcha.")
+        validar_paginas_por_carta(paginas_por_carta)
         if tarea is None and pdf_path:
             tarea = lambda detener: procesar_lote(  # noqa: E731
                 pdf_path, self._ruta_db, self._carpeta_salida,
                 log=self.log, progreso=self._set_progreso, detener=detener,
+                paginas_por_carta=paginas_por_carta,
             )
         elif tarea is None and carpeta_pdfs:
             tarea = lambda detener: procesar_carpeta(  # noqa: E731
                 carpeta_pdfs, self._ruta_db, self._carpeta_salida,
                 log=self.log, progreso=self._set_progreso, detener=detener,
+                paginas_por_carta=paginas_por_carta,
             )
         if tarea is None:
             raise ValueError("No hay nada que procesar.")

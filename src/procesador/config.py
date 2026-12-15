@@ -57,5 +57,9 @@ TRATAMIENTOS = (
 )
 
 # --- Lotes ---
-MAX_ERRORES_SEGUIDOS = 5  # Tras N páginas con ERROR seguidas, el lote se detiene
+MAX_ERRORES_SEGUIDOS = 5  # Tras N cartas con ERROR seguidas, el lote se detiene
+MAX_PAGINAS_POR_CARTA = 10  # Longitud máxima (en páginas) que se puede indicar por carta
+# Con cartas de varias páginas, tantas SIN_MATCH seguidas sugieren que el PDF está
+# desalineado (a una carta le falta o le sobra una página y las siguientes quedan corridas).
+AVISO_SIN_MATCH_SEGUIDOS = 3
 ESTADOS_PAGINA = ("OK", "REVISAR", "DUPLICADO_REVISAR", "SIN_MATCH", "ERROR")

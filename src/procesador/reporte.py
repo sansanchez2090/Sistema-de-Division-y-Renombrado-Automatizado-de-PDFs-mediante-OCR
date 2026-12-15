@@ -37,7 +37,11 @@ ORDER BY d.excel_origen, d.pestana, CAST(d.id_excel AS INTEGER), d.id_excel
 """
 
 _SQL_POR_REVISAR = """
-SELECT p.lote_id AS "Lote", p.num_pagina AS "Página", p.estado AS "Estado",
+SELECT p.lote_id AS "Lote",
+       CASE WHEN p.num_paginas > 1
+            THEN p.num_pagina || '-' || (p.num_pagina + p.num_paginas - 1)
+            ELSE CAST(p.num_pagina AS TEXT) END AS "Página(s)",
+       p.estado AS "Estado",
        d.nombre AS "Posible destinatario", ROUND(p.puntaje, 0) AS "Puntaje",
        p.archivo AS "Archivo", SUBSTR(COALESCE(p.texto_ocr, ''), 1, 200) AS "Texto leído (OCR)"
 FROM paginas p LEFT JOIN destinatarios d ON d.id = p.destinatario_id
@@ -68,7 +72,7 @@ def consultar_seguimiento(ruta_db=RUTA_DB):
 
 
 def consultar_por_revisar(ruta_db=RUTA_DB):
-    """Páginas que NO se asignaron con certeza (no aparecen como carta lista)."""
+    """Cartas que NO se asignaron con certeza (no aparecen como carta lista)."""
     return _consultar(_SQL_POR_REVISAR, ruta_db).fillna("")
 
 
@@ -141,11 +145,11 @@ def _construir_resumen(v, seguimiento, por_revisar):
             ("Generado el", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
             ("Estado del proceso", v["estado"]),
             ("Destinatarios en la lista", v["total_lista"]),
-            ("Páginas procesadas", v["paginas_procesadas"]),
+            ("Cartas procesadas", v["paginas_procesadas"]),
             ("Cartas listas (coincidencia segura)", int(n.get("Carta lista", 0))),
             ("Cartas por revisar", int(n.get("Carta por revisar", 0))),
             ("Destinatarios sin carta", int(n.get(SIN_CARTA, 0))),
-            ("Páginas por revisar manualmente", len(por_revisar)),
+            ("Cartas por revisar manualmente", len(por_revisar)),
         ],
         columns=["Indicador", "Valor"],
     )

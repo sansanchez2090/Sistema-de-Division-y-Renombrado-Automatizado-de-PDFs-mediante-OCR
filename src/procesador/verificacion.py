@@ -6,7 +6,7 @@ from .db import conectar
 
 def verificar_completitud(ruta_db=RUTA_DB):
     """
-    Compara páginas procesadas (en cualquier estado) con el tamaño de la lista.
+    Compara cartas procesadas (filas de `paginas`, en cualquier estado) con el tamaño de la lista.
       procesadas < lista  -> EN CURSO
       procesadas = lista  -> COMPLETO
       procesadas > lista  -> INCONSISTENTE
@@ -46,24 +46,24 @@ def mostrar_verificacion(v, log=print):
     log("\n" + "-" * 50)
     log("VERIFICACIÓN")
     log(
-        f"Lista maestra: {v['total_lista']} | Páginas procesadas: {v['paginas_procesadas']}"
+        f"Lista maestra: {v['total_lista']} | Cartas procesadas: {v['paginas_procesadas']}"
     )
     log(f"Estado del proceso: {v['estado']}")
 
     if v["estado"] == "EN CURSO":
         log(f"Faltan {-v['diferencia']} carta(s) por procesar.")
-        log(f"Páginas por revisar hasta ahora: {v['paginas_por_revisar']}")
+        log(f"Cartas por revisar hasta ahora: {v['paginas_por_revisar']}")
         log(f"Destinatarios sin carta aún: {v['destinatarios_pendientes']}")
     else:
         if v["estado"] == "INCONSISTENTE":
             log(
-                f"⚠️ Hay {v['diferencia']} página(s) de más que destinatarios."
+                f"⚠️ Hay {v['diferencia']} carta(s) de más que destinatarios."
                 " ¿Se repitió un PDF o hay cartas de más?"
             )
         avisos = []
         if v["paginas_por_revisar"]:
             avisos.append(
-                f"⚠️ WARNING: {v['paginas_por_revisar']} página(s) requieren revisión manual"
+                f"⚠️ WARNING: {v['paginas_por_revisar']} carta(s) requieren revisión manual"
                 " (SIN_MATCH, REVISAR, DUPLICADO_REVISAR o ERROR)."
             )
         if v["destinatarios_pendientes"]:

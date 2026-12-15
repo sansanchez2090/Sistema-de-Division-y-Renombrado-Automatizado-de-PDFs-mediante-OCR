@@ -10,8 +10,10 @@ from src.entorno import DIR_APP, ruta_recurso
 load_dotenv(os.path.join(DIR_APP, ".env"), override=False)  # en el ejecutable: junto al .exe
 
 import streamlit as st
+from pypdf import PdfReader
 
-from src.procesador.config import CARPETA_ENTRADA, CARPETA_ENTRADA_EXCEL  # los PDFs subidos deben persistir mientras corre el hilo
+from src.procesador.config import (CARPETA_ENTRADA, CARPETA_ENTRADA_EXCEL,  # los PDFs subidos deben persistir mientras corre el hilo
+                                   MAX_PAGINAS_POR_CARTA)
 from src.procesador import (TareaProceso, cargar_excel, consultar_por_revisar,
                             consultar_seguimiento, excel_a_bytes, generar_reporte_control,
                             listar_hojas, listar_lotes, nombre_zip, paginas_por_estado,
@@ -71,6 +73,18 @@ def vigilar_fin(estado):
     st.session_state.proceso_activo = estado["activo"]
     if antes and not estado["activo"]:
         st.rerun()
+
+
+def contar_paginas_pdf(archivo):
+    """Páginas del PDF subido (se cuenta una sola vez por archivo), o None si no se puede leer."""
+    cache = st.session_state.setdefault("paginas_pdf_subido", {})
+    if archivo.file_id not in cache:
+        try:
+            cache[archivo.file_id] = len(PdfReader(archivo).pages)
+        except Exception:
+            cache[archivo.file_id] = None
+        archivo.seek(0)
+    return cache[archivo.file_id]
 
 
 def guardar_excel_subido(archivo):
@@ -235,6 +249,27 @@ if menu == "Procesamiento de archivos":
     with sub_tab2:
         st.subheader("División y Reconocimiento Óptico (OCR)")
         pdf_file = st.file_uploader("Sube el lote de cartas escaneadas (.pdf)", type=["pdf"])
+        paginas_por_carta = int(st.number_input(
+            "Páginas por carta", min_value=1, max_value=MAX_PAGINAS_POR_CARTA, value=1, step=1,
+            key="paginas_por_carta", disabled=tarea.activo,
+            help="Todas las cartas del PDF deben tener esta misma cantidad de páginas, con el "
+                 "encabezado (nombre del destinatario) en la primera. Con escaneo a doble cara, "
+                 "cuenta también los reversos."))
+        if pdf_file is not None:
+            n_pag = contar_paginas_pdf(pdf_file)
+            if n_pag is None:
+                st.warning("No se pudo leer el número de páginas de este PDF.")
+            elif paginas_por_carta == 1:
+                st.caption(f"El PDF tiene **{n_pag}** página(s): una carta por página.")
+            else:
+                cartas, sobran = -(-n_pag // paginas_por_carta), n_pag % paginas_por_carta
+                st.caption(f"El PDF tiene **{n_pag}** páginas → **{cartas}** cartas de "
+                           f"{paginas_por_carta} páginas.")
+                if sobran:
+                    st.warning(f"{n_pag} páginas no se reparten exacto en cartas de {paginas_por_carta}: "
+                               f"la última carta tendrá solo {sobran} página(s). Puedes procesarlo igual, "
+                               "pero revisa que no falte ni sobre ninguna hoja: si a una carta le falta una "
+                               "página, las siguientes quedan corridas.")
 
         b1, b2 = st.columns([1, 1])
         iniciar = b1.button("🚀 Iniciar OCR y División", type="primary",
@@ -250,7 +285,7 @@ if menu == "Procesamiento de archivos":
             with open(ruta_pdf, "wb") as f:
                 f.write(pdf_file.getbuffer())
             try:
-                tarea.iniciar(pdf_path=ruta_pdf)
+                tarea.iniciar(pdf_path=ruta_pdf, paginas_por_carta=paginas_por_carta)
                 st.rerun()
             except Exception as e:
                 st.error(f"No se pudo iniciar: {e}")
@@ -264,14 +299,29 @@ if menu == "Procesamiento de archivos":
                         text=f"⏳ Página {actual} de {total}" if total else "Sin proceso en curso")
             st.write(f"**Procesamiento:** {e['fase']}")
             r = e["resumen"]
-            if isinstance(r, dict) and r.get("ya_procesado"):
+            if isinstance(r, dict) and r.get("otra_longitud"):
+                st.error(f"Este PDF ya se procesó con {r['otra_longitud']} página(s) por carta y no se "
+                         "puede procesar con otra cantidad: las personas ya asignadas quedarían duplicadas. "
+                         "Si la cantidad anterior era incorrecta, reinicia la campaña y vuelve a empezar.")
+            elif isinstance(r, dict) and r.get("ya_procesado"):
                 st.warning("Este PDF ya se había procesado por completo: no se hizo nada. "
                            "Si agregaste personas después, usa «Reintentar páginas sin coincidencia» (abajo).")
             elif isinstance(r, dict):
                 c1, c2, c3, c4 = st.columns(4)
-                c1.metric("Páginas", r["total_paginas"]); c2.metric("OK", r["OK"])
+                if r.get("paginas_por_carta", 1) > 1:
+                    c1.metric("Cartas", r["total_cartas"],
+                              help=f"{r['total_paginas']} páginas, {r['paginas_por_carta']} por carta")
+                else:
+                    c1.metric("Páginas", r["total_paginas"])
+                c2.metric("OK", r["OK"])
                 c3.metric("Para Revisar", r["REVISAR"] + r["DUPLICADO_REVISAR"])
                 c4.metric("Sin Match", r["SIN_MATCH"])
+                if r.get("posible_desalineado"):
+                    st.warning(f"Hubo varias cartas seguidas sin coincidencia. Revisa que todas las cartas "
+                               f"tengan {r['paginas_por_carta']} páginas: si a una le falta o le sobra una, "
+                               "las siguientes quedan corridas. Revisa también la carta **anterior** a la "
+                               "primera sin coincidencia (en el registro de actividad): puede haber quedado "
+                               "con una página de otra persona.")
             with st.expander("Registro de actividad", expanded=True):
                 st.code("\n".join(e["logs"]) or "—", language=None)
 
@@ -307,7 +357,11 @@ if menu == "Procesamiento de archivos":
         for lt in lotes:
             c1, c2, c3 = st.columns([5, 2, 3])
             c1.write(f"**Lote {lt['id']}** · {lt['pdf_origen']} · {lt['fecha']}")
-            c2.write(f"{int(lt['ok'])} OK de {lt['total_paginas'] or 0} págs.")
+            if (lt["paginas_por_carta"] or 1) > 1:
+                c2.write(f"{int(lt['ok'])} OK de {lt['total_cartas']} cartas "
+                         f"({lt['paginas_por_carta']} págs. c/u)")
+            else:
+                c2.write(f"{int(lt['ok'])} OK de {lt['total_paginas'] or 0} págs.")
             listo = st.session_state.get("zip_lote")
             if listo and listo["id"] == lt["id"]:
                 c3.download_button(f"⬇️ Descargar ({listo['n']} PDF)", data=listo["datos"],
@@ -335,7 +389,8 @@ elif menu == "Reportes":
     pag = paginas_por_estado()
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Destinatarios en Lista", v["total_lista"])
-    k2.metric("Páginas Procesadas", v["paginas_procesadas"])
+    k2.metric("Cartas Procesadas", v["paginas_procesadas"],
+              help="Con una página por carta, coincide con las páginas procesadas.")
     k3.metric("Total SIN_MATCH", pag.get("SIN_MATCH", 0))
     k4.metric("Por revisar (REVISAR + DUPLICADO + ERROR)",
               v["paginas_por_revisar"] - pag.get("SIN_MATCH", 0),
@@ -357,14 +412,14 @@ elif menu == "Reportes":
 
     rev = consultar_por_revisar()
     if not rev.empty:
-        with st.expander(f"⚠️ Páginas por revisar manualmente: {len(rev)}"):
-            st.caption("Estas páginas no se asignaron a nadie con certeza, por eso no figuran como "
+        with st.expander(f"⚠️ Cartas por revisar manualmente: {len(rev)}"):
+            st.caption("Estas cartas no se asignaron a nadie con certeza, por eso no figuran como "
                        "«Carta lista» en la tabla de seguimiento.")
             st.dataframe(rev, width="stretch", hide_index=True)
 
     st.divider()
     st.subheader("📥 Reporte final (Excel de control)")
-    st.caption("Resumen, seguimiento por persona con el estado de su carta y las páginas por revisar.")
+    st.caption("Resumen, seguimiento por persona con el estado de su carta y las cartas por revisar.")
     if st.button("Generar y Descargar Excel de Control", type="primary", key="btn_reporte"):
         with st.spinner("Construyendo reporte analítico..."):
             ruta_rep = generar_reporte_control(log=lambda m: None)
