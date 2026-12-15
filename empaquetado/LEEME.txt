@@ -18,8 +18,48 @@ Por defecto en:  %LOCALAPPDATA%\CartasPGN\datos
 (base de datos, PDFs divididos, archivos subidos y reportes).
 Contienen datos personales: no los compartas.
 
-Para usar otra carpeta, copia ".env.example" como ".env" (junto a CartasPGN.exe)
-y cambia DIR_DATOS. Evita carpetas de OneDrive o de red.
+Para usar otra carpeta, agrega al archivo .env (ver CONFIGURACIÓN, abajo) una línea como:
+    DIR_DATOS=D:/CartasPGN/datos
+Usa barras "/" en la ruta. Evita carpetas de OneDrive o de red.
+
+CONFIGURACIÓN (ARCHIVO .env)
+----------------------------
+La app funciona sin configurar nada. Solo si necesitas cambiar algo, crea un archivo
+llamado exactamente ".env" en ESTA carpeta (la misma de CartasPGN.exe), con una opción
+por línea. Ejemplo, para que lea 2 cartas a la vez:
+
+    OCR_PROCESOS=2
+
+Opción 1 - Con el Bloc de notas:
+  1. Abre el Bloc de notas y escribe la línea (por ejemplo, OCR_PROCESOS=2).
+  2. Archivo > Guardar como... y elige esta carpeta.
+  3. En "Tipo" elige "Todos los archivos (*.*)". IMPORTANTE: si queda en
+     "Documentos de texto", se guarda como ".env.txt" y la app no lo verá.
+  4. En "Nombre" escribe .env y pulsa Guardar.
+
+Opción 2 - Con la consola (más rápido):
+  1. Haz clic en la barra de direcciones del Explorador, escribe cmd y pulsa Enter.
+  2. Escribe esto tal cual (con el ">.env" AL PRINCIPIO) y pulsa Enter:
+         >.env echo OCR_PROCESOS=2
+     No lo escribas como "echo OCR_PROCESOS=2> .env": en la consola, "2>" tiene otro
+     significado y el archivo quedaría vacío.
+
+Después:
+  - Cierra la ventana negra de la app y ábrela de nuevo: el .env solo se lee al arrancar.
+  - Para ver la extensión real del archivo: en el Explorador, Vista > Mostrar >
+    "Extensiones de nombre de archivo". Debe decir .env, no .env.txt.
+  - Para volver a lo automático, borra el .env y abre la app de nuevo.
+  - NO copies ".env.example" como .env: trae otras opciones activas (por ejemplo,
+    DIR_DATOS) que cambiarían la carpeta donde se guardan los datos. Úsalo solo
+    como referencia.
+
+Opciones disponibles:
+  OCR_PROCESOS=N   Cartas que se leen a la vez (OCR en paralelo). Por defecto la app lo
+                   calcula sola: la mitad de los procesadores del equipo, hasta 6.
+                   Bájalo a 2 (o a 1, de una en una) si el equipo va muy lento, se
+                   queda sin memoria o aparecen errores. Al procesar, la primera línea
+                   del registro dice "OCR en paralelo: N cartas a la vez".
+  DIR_DATOS=ruta   Carpeta donde se guardan los datos (ver arriba).
 
 SI ALGO FALLA
 -------------
@@ -33,6 +73,8 @@ Muestra las rutas que usa la app y si Tesseract (español) y Poppler funcionan.
 - El antivirus o Windows SmartScreen bloquea el .exe: es un programa sin firma digital.
   Pide a soporte que lo autorice ("Más información" > "Ejecutar de todas formas").
 - "No hay ningún puerto libre": cierra otras copias o programas que usen los puertos 8501-8550.
+- El equipo va muy lento, se queda sin memoria o aparecen errores al procesar: crea el
+  .env con OCR_PROCESOS=2 (o 1) como se explica en CONFIGURACIÓN.
 
 LICENCIAS DE TERCEROS
 ---------------------
