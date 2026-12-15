@@ -4,10 +4,15 @@ Cada carta es un bloque de `paginas_por_carta` páginas consecutivas (1 por defe
 se hace solo en la PRIMERA página de cada bloque (donde está el encabezado) y el bloque
 completo se guarda como un único PDF con el nombre del destinatario. En la tabla `paginas`
 cada fila es una carta: `num_pagina` es su primera página y `num_paginas` su longitud.
+
+El OCR (lo lento) se hace en paralelo, OCR_PROCESOS cartas a la vez, adelantándose a las
+siguientes. Todo lo demás (cruce, duplicados, escritura del PDF y BD) se hace en el hilo
+principal, carta por carta y en el orden del PDF: el resultado es idéntico al secuencial.
 """
 
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from pypdf import PdfReader, PdfWriter
@@ -20,6 +25,7 @@ from .config import (
     MAX_ERRORES_SEGUIDOS,
     MAX_PAGINAS_POR_CARTA,
     MIN_CARACTERES_OCR,
+    OCR_PROCESOS,
     RUTA_DB,
 )
 from .db import conectar
@@ -201,12 +207,12 @@ def _prefijo(indice, total_cartas, primera, ultima, total_paginas, paginas_por_c
 
 
 def _procesar_carta(
-    con, pdf_path, lector, primera, ultima, prefijo, lote_id, maestra, carpeta_salida, log
+    con, texto_ocr, lector, primera, ultima, prefijo, lote_id, maestra, carpeta_salida, log
 ):
-    """OCR de la 1.ª página + cruce + escritura del PDF + registro en BD. Devuelve el estado."""
+    """Cruce del texto ya leído + escritura del PDF + registro en BD. Devuelve el estado."""
     nombres, normalizados, estados = maestra
 
-    texto_norm = normalizar_texto(ocr_pagina(pdf_path, primera))
+    texto_norm = normalizar_texto(texto_ocr)
     candidatos = [(i, normalizados[i], estados[i]) for i in normalizados]
     dest_id, estado_dest, puntaje, ambiguo = buscar_destinatario(
         texto_norm, candidatos
@@ -248,6 +254,63 @@ def _log_resumen(log, resumen):
             f" tengan {resumen['paginas_por_carta']} páginas, y la carta anterior a la primera"
             " sin coincidencia.")
     log("=" * 50)
+
+
+def _recorrer(bloques, previas, lecturas, adelantar, detener, progreso, total, paginas_por_carta,
+              con, lector, lote_id, maestra, carpeta_salida, cont, log):
+    """
+    Registra las cartas EN ORDEN, tomando el texto de su OCR ya adelantado (`lecturas`).
+    Actualiza `cont` y devuelve (cancelado, posible_desalineado).
+    """
+    errores_seguidos = 0
+    sin_match_seguidos = 0
+    posible_desalineado = False
+    for indice, (primera, ultima) in enumerate(bloques, 1):
+        if detener is not None and detener.is_set():
+            log("\n[CANCELADO] Proceso detenido por el usuario.")
+            return True, posible_desalineado
+
+        if primera in previas and previas[primera] != "ERROR":
+            if progreso is not None:
+                progreso(ultima, total)
+            continue
+
+        prefijo = _prefijo(indice, len(bloques), primera, ultima, total, paginas_por_carta)
+        lectura = lecturas.pop(primera)
+        adelantar()  # mientras se registra esta carta, se empieza a leer otra
+        try:
+            estado_pag = _procesar_carta(
+                con, lectura.result(), lector, primera, ultima, prefijo, lote_id,
+                maestra, carpeta_salida, log,
+            )
+            cont[estado_pag] += 1
+            errores_seguidos = 0
+            sin_match_seguidos = sin_match_seguidos + 1 if estado_pag == "SIN_MATCH" else 0
+            if paginas_por_carta > 1 and sin_match_seguidos == AVISO_SIN_MATCH_SEGUIDOS:
+                posible_desalineado = True
+                log(
+                    f"[AVISO] {AVISO_SIN_MATCH_SEGUIDOS} cartas seguidas sin coincidencia."
+                    f" Si a alguna carta le falta o le sobra una página, las siguientes"
+                    f" quedan corridas: revisa que todas tengan {paginas_por_carta} páginas."
+                    " Revisa también la carta ANTERIOR a la primera sin coincidencia: puede"
+                    " haber quedado con una página de otra persona."
+                )
+        except Exception as e:
+            _registrar_error(con, lote_id, primera, ultima - primera + 1, e)
+            cont["ERROR"] += 1
+            log(f"{prefijo} ERROR procesando: {e}")
+            errores_seguidos += 1
+            if errores_seguidos >= MAX_ERRORES_SEGUIDOS:
+                log(
+                    f"\n[DETENIDO] {MAX_ERRORES_SEGUIDOS} errores seguidos. Revisa que Tesseract"
+                    " y Poppler estén instalados y que el PDF sea legible. Al corregirlo, vuelve"
+                    " a procesar el mismo PDF: continuará donde quedó."
+                )
+                return True, posible_desalineado
+
+        if progreso is not None:
+            progreso(ultima, total)
+    return False, posible_desalineado
 
 
 # ----------------------------------------------------------------------
@@ -313,56 +376,33 @@ def procesar_lote(
             )
 
         cont = dict.fromkeys(ESTADOS_PAGINA, 0)
-        cancelado = False
-        errores_seguidos = 0
-        sin_match_seguidos = 0
-        posible_desalineado = False
 
-        for indice, (primera, ultima) in enumerate(bloques, 1):
-            if detener is not None and detener.is_set():
-                log("\n[CANCELADO] Proceso detenido por el usuario.")
-                cancelado = True
-                break
+        # OCR adelantado: hasta 2×OCR_PROCESOS cartas leyéndose o leídas, a la espera de su turno.
+        pendientes = iter([b for b in bloques if not (b[0] in previas and previas[b[0]] != "ERROR")])
+        lecturas = {}  # primera página -> Future con el texto del OCR
+        procesos = OCR_PROCESOS
+        if procesos > 1:
+            # Tesseract casi no gana con varios hilos por imagen; con varias imágenes a la vez,
+            # limitarlo a 1 evita que compitan entre sí.
+            os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+            log(f"OCR en paralelo: {procesos} cartas a la vez.\n")
+        ejecutor = ThreadPoolExecutor(max_workers=procesos, thread_name_prefix="ocr")
 
-            if primera in previas and previas[primera] != "ERROR":
-                if progreso is not None:
-                    progreso(ultima, total)
-                continue
+        def adelantar():
+            while len(lecturas) < 2 * procesos:
+                siguiente = next(pendientes, None)
+                if siguiente is None:
+                    return
+                lecturas[siguiente[0]] = ejecutor.submit(ocr_pagina, pdf_path, siguiente[0])
 
-            prefijo = _prefijo(indice, len(bloques), primera, ultima, total, paginas_por_carta)
-            try:
-                estado_pag = _procesar_carta(
-                    con, pdf_path, lector, primera, ultima, prefijo, lote_id,
-                    maestra, carpeta_salida, log,
-                )
-                cont[estado_pag] += 1
-                errores_seguidos = 0
-                sin_match_seguidos = sin_match_seguidos + 1 if estado_pag == "SIN_MATCH" else 0
-                if (paginas_por_carta > 1 and sin_match_seguidos == AVISO_SIN_MATCH_SEGUIDOS):
-                    posible_desalineado = True
-                    log(
-                        f"[AVISO] {AVISO_SIN_MATCH_SEGUIDOS} cartas seguidas sin coincidencia."
-                        f" Si a alguna carta le falta o le sobra una página, las siguientes"
-                        f" quedan corridas: revisa que todas tengan {paginas_por_carta} páginas."
-                        " Revisa también la carta ANTERIOR a la primera sin coincidencia: puede"
-                        " haber quedado con una página de otra persona."
-                    )
-            except Exception as e:
-                _registrar_error(con, lote_id, primera, ultima - primera + 1, e)
-                cont["ERROR"] += 1
-                log(f"{prefijo} ERROR procesando: {e}")
-                errores_seguidos += 1
-                if errores_seguidos >= MAX_ERRORES_SEGUIDOS:
-                    log(
-                        f"\n[DETENIDO] {MAX_ERRORES_SEGUIDOS} errores seguidos. Revisa que Tesseract"
-                        " y Poppler estén instalados y que el PDF sea legible. Al corregirlo, vuelve"
-                        " a procesar el mismo PDF: continuará donde quedó."
-                    )
-                    cancelado = True
-                    break
-
-            if progreso is not None:
-                progreso(ultima, total)
+        try:
+            adelantar()
+            cancelado, posible_desalineado = _recorrer(
+                bloques, previas, lecturas, adelantar, detener, progreso, total, paginas_por_carta,
+                con, lector, lote_id, maestra, carpeta_salida, cont, log,
+            )
+        finally:
+            ejecutor.shutdown(wait=True, cancel_futures=True)  # al cancelar, no sigue leyendo
 
         segundos = time.time() - inicio
         con.execute(

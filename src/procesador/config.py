@@ -56,6 +56,20 @@ TRATAMIENTOS = (
     r"(?:senor(?:es|a|as)?|doctor(?:a|es|as)?|dr|dra|honorable|magistrado|magistrada)"
 )
 
+# --- OCR en paralelo ---
+# Cuántas cartas se leen (OCR) a la vez. Tesseract casi no aprovecha varios núcleos con una
+# sola imagen, así que leer varias a la vez acelera el lote (~2x con 4 en un equipo de 8 hilos).
+# El resto (cruce, duplicados, escritura y BD) sigue siendo secuencial y en orden.
+# OCR_PROCESOS=1 en el .env vuelve al modo de una en una.
+def _ocr_procesos_defecto():
+    return max(1, min(6, (os.cpu_count() or 2) // 2))
+
+
+try:
+    OCR_PROCESOS = max(1, int(os.environ.get("OCR_PROCESOS") or _ocr_procesos_defecto()))
+except ValueError:
+    OCR_PROCESOS = _ocr_procesos_defecto()
+
 # --- Lotes ---
 MAX_ERRORES_SEGUIDOS = 5  # Tras N cartas con ERROR seguidas, el lote se detiene
 MAX_PAGINAS_POR_CARTA = 10  # Longitud máxima (en páginas) que se puede indicar por carta

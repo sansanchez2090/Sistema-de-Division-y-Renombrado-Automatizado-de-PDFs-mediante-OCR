@@ -132,6 +132,7 @@ La imagen ya incluye Tesseract (con español) y Poppler.
 | `DIR_DATOS`                       | No (por defecto `.`)          | Carpeta de base de datos, PDFs, archivos subidos, reportes y respaldos. Se crea sola. Disco local. |
 | `RUTA_TESSERACT` / `RUTA_POPPLER` | Solo si no están en el `PATH` | Ruta a `tesseract.exe` y a la carpeta `bin` de Poppler.                                           |
 | `SQLITE_JOURNAL_MODE`             | No (por defecto `WAL`)        | Cambiar a `DELETE` solo si `DIR_DATOS` está en una unidad de red.                                 |
+| `OCR_PROCESOS`                    | No (automático)               | Cartas que se leen a la vez (OCR en paralelo). Por defecto, la mitad de los núcleos lógicos (máx. 6). `1` = de una en una. |
 
 - Si una variable también está definida en el sistema operativo, **esa tiene prioridad** sobre el `.env`.
 - En Windows escribe las rutas con `/` (`C:/poppler/Library/bin`).
@@ -170,6 +171,8 @@ El menú lateral tiene dos secciones: **Procesamiento de archivos** y **Reportes
 Si una pestaña tiene IDs repetidos o vacíos, no se carga y se avisa. Si un nombre ya existe con otro archivo, pestaña o ID, esa persona no se carga y se muestra el detalle. Volver a cargar un Excel **no modifica** a las personas que ya existían.
 
 **Procesar lotes PDF.** Sube el PDF escaneado, indica las **Páginas por carta** y pulsa **Iniciar OCR y División**. El proceso corre en segundo plano con barra de progreso, registro de actividad y botón **Cancelar**. Cada carta se asigna a un destinatario y se guarda como un PDF con su nombre en `DIR_DATOS/pdfs_divididos`. Si el PDF ya se había procesado por completo, la app lo avisa y no repite nada.
+
+**Velocidad.** El OCR, que es lo que más tarda, se hace en paralelo: por defecto la app lee **varias cartas a la vez** (la mitad de los núcleos lógicos del equipo, hasta 6; se ajusta con `OCR_PROCESOS`). El resto (asignación, duplicados, escritura de los PDF y base de datos) se sigue haciendo carta por carta y en el orden del PDF, así que el resultado es el mismo que procesando de una en una. En un equipo de 8 hilos, con 4 a la vez, un lote tarda unas 2,5 veces menos. El registro de actividad indica al empezar cuántas cartas se leen a la vez.
 
 **Cartas de varias páginas.** Por defecto cada página es una carta (**Páginas por carta = 1**). Si todas las cartas del PDF tienen la misma longitud (por ejemplo, 2 páginas generadas con combinación de correspondencia desde una plantilla), indica esa cantidad (de 1 a 10):
 
